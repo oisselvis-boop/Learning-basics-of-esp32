@@ -1,0 +1,66 @@
+---
+import type { Lang } from '@/i18n/ui';
+interface Props { lang: Lang; vin?: number; r1?: number; r2?: number; rs?: number; }
+const { lang, vin = 5, r1 = 10, r2 = 10, rs = 1 } = Astro.props;
+const L = {
+  en: { title: 'Divider & loading calculator', vin: 'Max sensor voltage Vin (V)', r1: 'R1 — top (kΩ)', r2: 'R2 — bottom (kΩ)', rs: 'Sensor output resistance (kΩ)',
+        vout: 'Max voltage at ADC pin', ratio: 'Division ratio', zout: 'Impedance seen by the ADC (R1‖R2)', load: 'Error caused by loading the sensor',
+        ok: 'Inside the ESP32 accurate window (150–2450 mV at 11 dB).', hi: 'Above 2450 mV: the top of the range will be non-linear or clipped.', danger: 'Above 3.3 V: this can damage the pin!' },
+  fr: { title: 'Calculateur de pont diviseur et de charge', vin: 'Tension capteur max Vin (V)', r1: 'R1 — haut (kΩ)', r2: 'R2 — bas (kΩ)', rs: 'Résistance de sortie du capteur (kΩ)',
+        vout: 'Tension max sur la broche ADC', ratio: 'Rapport de division', zout: 'Impédance vue par l’ADC (R1‖R2)', load: 'Erreur due à la charge du capteur',
+        ok: 'Dans la fenêtre précise de l’ESP32 (150–2450 mV à 11 dB).', hi: 'Au-dessus de 2450 mV : le haut de la plage sera non linéaire ou écrêté.', danger: 'Au-dessus de 3,3 V : risque de destruction de la broche !' },
+}[lang];
+---
+<div class="calc card" data-divider>
+  <div class="calc-title">⚙ {L.title}</div>
+  <div class="grid">
+    <label>{L.vin}<input type="number" step="0.1" value={vin} data-k="vin" /></label>
+    <label>{L.r1}<input type="number" step="0.1" value={r1} data-k="r1" /></label>
+    <label>{L.r2}<input type="number" step="0.1" value={r2} data-k="r2" /></label>
+    <label>{L.rs}<input type="number" step="0.1" value={rs} data-k="rs" /></label>
+  </div>
+  <dl class="out">
+    <div><dt>{L.vout}</dt><dd data-o="vout">—</dd></div>
+    <div><dt>{L.ratio}</dt><dd data-o="ratio">—</dd></div>
+    <div><dt>{L.zout}</dt><dd data-o="zout">—</dd></div>
+    <div><dt>{L.load}</dt><dd data-o="load">—</dd></div>
+  </dl>
+  <p class="verdict" data-o="verdict" data-ok={L.ok} data-hi={L.hi} data-danger={L.danger}></p>
+</div>
+<script>
+  document.querySelectorAll<HTMLElement>('[data-divider]').forEach((box) => {
+    const get = (k: string) => Number(box.querySelector<HTMLInputElement>(`[data-k="${k}"]`)!.value) || 0;
+    const set = (k: string, v: string) => (box.querySelector<HTMLElement>(`[data-o="${k}"]`)!.textContent = v);
+    const run = () => {
+      const vin = get('vin'), r1 = get('r1'), r2 = get('r2'), rs = get('rs');
+      const ratio = r2 / (r1 + r2);
+      const ideal = vin * ratio;
+      const real = vin * r2 / (rs + r1 + r2);       // sensor source resistance in series
+      const zout = (r1 * r2) / (r1 + r2);
+      const err = ideal ? ((ideal - real) / ideal) * 100 : 0;
+      set('vout', (real * 1000).toFixed(0) + ' mV');
+      set('ratio', ratio.toFixed(3));
+      set('zout', zout.toFixed(2) + ' kΩ');
+      set('load', err.toFixed(2) + ' %');
+      const v = box.querySelector<HTMLElement>('[data-o="verdict"]')!;
+      const mv = real * 1000;
+      v.className = 'verdict ' + (mv > 3300 ? 'bad' : mv > 2450 ? 'warn' : 'good');
+      v.textContent = mv > 3300 ? v.dataset.danger! : mv > 2450 ? v.dataset.hi! : v.dataset.ok!;
+    };
+    box.querySelectorAll('input').forEach((i) => i.addEventListener('input', run));
+    run();
+  });
+</script>
+<style>
+  .calc { padding: 1.1rem 1.2rem; margin: 1.6rem 0; border-left: 4px solid var(--primary); }
+  .calc-title { font-weight: 700; margin-bottom: .7rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .7rem; }
+  label { font-size: .82rem; color: var(--ink-2); display: flex; flex-direction: column; gap: .25rem; }
+  input { font: inherit; font-size: .95rem; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 8px; }
+  input:focus { outline: 2px solid var(--primary-soft); border-color: var(--primary); }
+  .out { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .6rem; margin: 1rem 0 .4rem; }
+  .out div { background: var(--surface); border-radius: 9px; padding: .55rem .7rem; }
+  dt { font-size: .75rem; color: var(--muted); } dd { margin: 0; font-weight: 700; font-size: 1.05rem; }
+  .verdict { margin: .5rem 0 0; font-size: .9rem; font-weight: 600; }
+  .verdict.good { color: var(--success); } .verdict.warn { color: var(--warning); } .verdict.bad { color: var(--danger); }
+</style>

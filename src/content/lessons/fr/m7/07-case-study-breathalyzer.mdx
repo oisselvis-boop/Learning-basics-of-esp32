@@ -1,0 +1,144 @@
+---
+title: "Étude de cas — l’éthylotest en cinq tâches coopérantes"
+module: m7
+order: 7
+duration: 90
+kind: case-study
+summary: Tout assembler. L’éthylotest est réarchitecturé en cinq tâches FreeRTOS avec une file d’événements, un groupe d’événements, un instantané protégé par mutex, des notifications et des atomiques. Lisez la conception, étudiez le code complet, déroulez le plan de tests, puis réutilisez le motif pour d’autres produits.
+objectives:
+  - Déduire une architecture de tâches des exigences d’un produit
+  - Justifier chaque tâche, priorité, cœur et canal de communication
+  - Lire et exécuter le firmware FreeRTOS complet
+  - Le valider avec un plan de tests ciblant les risques propres aux RTOS
+  - Réutiliser le même motif d’architecture pour d’autres produits embarqués
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import RtosArchitecture from '@/components/diagrams/RtosArchitecture.astro';
+import Refs from '@/components/Refs.astro';
+import { url as siteUrl } from '@/lib/paths';
+
+## Des exigences aux tâches
+
+Partez de **ce qui doit se passer et avec quelle urgence** — pas du code que vous avez déjà.
+
+| Exigence | Minutage | Devient |
+| --- | --- | --- |
+| Rampe de la roue, arrêt progressif, freinage hors autorisation | toutes les 20 ms, critique pour la sécurité | tâche `motor`, priorité 4 |
+| Échantillonner et filtrer le MQ-3 régulièrement | toutes les 100 ms | tâche `sensor`, priorité 3 |
+| Décider : préchauffe → prêt → mesure → autorisé / alarme | sur événements, en ~100 ms | tâche `decision`, priorité 2 — **unique propriétaire de l’état** |
+| Motifs LED et buzzer, bips courts | toutes les 50 ms, gigue cosmétique acceptable | tâche `alarm`, priorité 2 |
+| Servir l’application web et l’API | au mieux | tâche `web`, priorité 1, sur le cœur 0 à côté du Wi-Fi |
+| Réagir immédiatement aux boutons | microsecondes | 2 ISR → file |
+
+<Diagram caption="L’architecture de l’étude de cas : une file d’entrée, un seul propriétaire de l’état, l’état diffusé en bits d’un groupe d’événements, un instantané protégé par mutex pour le web.">
+  <RtosArchitecture lang="fr" />
+</Diagram>
+
+## Les choix de conception, justifiés
+
+1. **Une seule file d’entrée.** Mesures, boutons et commandes web deviennent tous des structures `Event` dans `qEvents`. La tâche de décision a un point d’entrée unique : facile à raisonner, facile à tester, sans verrou.
+2. **Une gardienne de l’état.** Seule la tâche de décision écrit l’état. Les autres le *lisent* : les tâches moteur et alarme via les **bits d’un groupe d’événements** (peu coûteux, non bloquant, à chaque cycle), la tâche web via un **instantané copié sous mutex** (une image cohérente de nombreux champs).
+3. **Des notifications pour « bip N ms ».** Un destinataire (la tâche alarme), une valeur, aucun objet à créer.
+4. **Des atomiques pour les valeurs à écrivain unique.** Seule la tâche moteur écrit la vitesse actuelle ; seule la tâche web écrit la consigne. `std::atomic<int>` rend chaque lecture/écriture indivisible sans verrou.
+5. **La sécurité dans la tâche moteur, pas dans le web.** La roue ne tourne que si le bit `AUTHORISED` est mis ; le web peut *demander*, jamais *forcer*. Au redémarrage, `setup()` applique le frein avant toute autre chose.
+6. **Les cœurs.** Tout ce qui est critique sur le cœur 1 ; le serveur web sur le cœur 0 avec la pile Wi-Fi, pour qu’un client HTTP lent ne vole jamais de temps processeur au moteur.
+
+## Le code
+
+Le firmware complet est prêt à téléverser (IDE Arduino, « ESP32 Dev Module », aucune bibliothèque supplémentaire). Il utilise la même page web que la version super-boucle : vous pouvez comparer les deux architectures avec la même application.
+
+- <a href={siteUrl('code/ethylotest-freertos/ethylotest-freertos.ino')} download>ethylotest-freertos.ino</a> — les cinq tâches, les ISR et l’API
+- <a href={siteUrl('code/ethylotest-freertos/page_web.h')} download>page_web.h</a> — l’application smartphone (à placer dans le même dossier)
+- <a href={siteUrl('code/ethylotest-superloop/ethylotest-superloop.ino')} download>ethylotest-superloop.ino</a> — la version super-boucle, pour comparaison
+
+### Le cœur du système : setup()
+
+```cpp
+qEvents     = xQueueCreate(20, sizeof(Event));
+egState     = xEventGroupCreate();
+mtxSnapshot = xSemaphoreCreateMutex();
+
+// Tailles de pile en OCTETS sur le FreeRTOS d'ESP-IDF. Vérifiez le rapport [STACK].
+xTaskCreatePinnedToCore(taskAlarm,    "alarm",    2048, NULL, 2, &hAlarm,    1);
+xTaskCreatePinnedToCore(taskMotor,    "motor",    2048, NULL, 4, &hMotor,    1);
+xTaskCreatePinnedToCore(taskDecision, "decision", 4096, NULL, 2, &hDecision, 1);
+xTaskCreatePinnedToCore(taskSensor,   "sensor",   3072, NULL, 3, &hSensor,   1);
+xTaskCreatePinnedToCore(taskWeb,      "web",      8192, NULL, 1, &hWeb,      0);
+
+attachInterrupt(digitalPinToInterrupt(PIN_BTN_TEST),  isrButtonTest,  FALLING);
+attachInterrupt(digitalPinToInterrupt(PIN_BTN_MOTOR), isrButtonMotor, FALLING);
+```
+
+### La tâche de décision : une boucle, un propriétaire
+
+```cpp
+void taskDecision(void*) {
+  setState(PREHEAT);
+  Event ev;
+  for (;;) {
+    if (xQueueReceive(qEvents, &ev, pdMS_TO_TICKS(50)) == pdTRUE) handle(ev);  // entrées
+    checkTimers();        // préchauffe 60 s, souffle 5 s, blocage 60 s, autorisation 10 min
+    publishSnapshot();    // copie pour la tâche web, sous mutex (délai 10 ms)
+  }
+}
+```
+
+### La tâche moteur : la sécurité d’abord
+
+```cpp
+void taskMotor(void*) {
+  TickType_t lastWake = xTaskGetTickCount();
+  int speed = 0;
+  for (;;) {
+    EventBits_t b = xEventGroupGetBits(egState);
+    bool allowed = (b & BIT_AUTHORISED) || ((b & BIT_MEASURING) && speed > 0);
+    int target = (allowed && (b & BIT_MOTOR_ON)) ? setpoint.load() : 0;
+    if (speed < target)      speed = min(target, speed + ACCEL_STEP);
+    else if (speed > target) speed = max(target, speed - DECEL_STEP);   // arrêt progressif
+    /* pilote le L298N : marche, frein actif si non autorisé, ou roue libre */
+    currentSpeed.store(speed);
+    vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(20));
+  }
+}
+```
+
+Remarquez ce qui est **absent** : aucun mutex dans la tâche moteur (elle n’attend jamais une autre tâche), aucun appel bloquant hormis le délai périodique. La tâche la plus critique est aussi la plus simple.
+
+## Plan de tests — fonctionnels et spécifiques au RTOS
+
+| # | Test | Critère de réussite |
+| --- | --- | --- |
+| T1 | Mise sous tension | roue freinée avant le démarrage du Wi-Fi |
+| T2 | Démarrage sans test (bouton et web) | refusé, roue toujours freinée |
+| T3 | Test négatif | AUTORISÉ en moins de 5 s, double bip |
+| T4 | Démarrer, changer la vitesse | rampe douce, la vitesse suit le curseur |
+| T5 | Test positif en roulage | arrêt progressif, puis frein, alarme sur le téléphone |
+| T6 | Blocage | tests refusés pendant 60 s, compte à rebours visible |
+| **R1** | **Stress web** : rafraîchir la page le plus vite possible depuis 2 téléphones pendant T4–T5 | rampe moteur inchangée (vérifier par une trace GPIO : la période reste 20 ms) |
+| **R2** | **Rafale de boutons** : appuyer 50 fois rapidement sur les deux boutons | pas de plantage, pas d’état bloqué, la file pleine ne provoque pas de mauvais comportement |
+| **R3** | **Marge de pile** : lire `[STACK]` après 10 min d’usage varié | chaque tâche a ≥ 20 % de pile libre |
+| **R4** | **Stabilité du tas** : 1 h de fonctionnement | tas libre stable (pas de fuite) |
+| **R5** | **Débrancher** pendant T4 et remettre sous tension | roue freinée au redémarrage |
+
+R1 est tout l’enjeu du module : dans la version super-boucle, une rafale de requêtes web perturbe visiblement la rampe du moteur ; ici, cela ne doit pas arriver.
+
+## Le même motif, d’autres produits
+
+Cette architecture — **ISR et producteurs périodiques → une file → une machine à états gardienne → bits d’état pour les actionneurs → instantané protégé par mutex pour les communications** — convient à un nombre surprenant de produits :
+
+| Produit | Producteurs | Gardienne | Tâches actionneurs | Communications |
+| --- | --- | --- | --- | --- |
+| Régulateur de séchoir solaire | tâches température/humidité | machine à états du séchoir (chauffe, ventilation, alarme) | PWM ventilateur, relais chauffage | tableau de bord MQTT |
+| Compteur d’énergie intelligent | tâche d’échantillonnage ADC, ISR d’impulsions | logique de facturation / tarifs | relais de délestage | envoi Wi-Fi, afficheur local |
+| Station de pompage (pétrole et gaz, eau) | tâches pression/niveau 4–20 mA, ISR d’alarmes | séquencement des pompes et verrouillages | démarreurs de pompes, vannes | passerelle Modbus RTU |
+| Contrôle d’accès | tâche lecteur de badge (UART), ISR capteur de porte | règles d’accès | gâche électrique, buzzer | journal d’événements vers un serveur |
+
+<Callout type="project" title="Votre travail">
+1. Téléversez la version FreeRTOS et déroulez T1–T6 et R1–R5. Remplissez le tableau avec vos mesures.
+2. Remplacez la gestion du délai de blocage par un **minuteur logiciel** (leçon 7.3) et comparez.
+3. Ajoutez une sixième tâche qui journalise chaque résultat de test sur le port série en CSV — à quelle priorité, et comment reçoit-elle les données ?
+4. Dans votre rapport, dessinez le schéma d’architecture et justifiez chaque priorité par les règles « rate-monotonic » et de sécurité.
+</Callout>
+
+<Refs lang="fr" ids={['freertos-book', 'dk-rtos-series', 'hymel-code', 'idf-smp', 'idf-freertos', 'aws-intertask']} />

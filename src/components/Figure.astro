@@ -1,0 +1,40 @@
+---
+import { t, type Lang } from '@/i18n/ui';
+interface Props {
+  src: string;
+  alt: string;
+  lang: Lang;
+  caption?: string;
+  /** e.g. "Wikimedia Commons / Ong saluri" */
+  credit?: string;
+  creditUrl?: string;
+  license?: string;
+  width?: number;
+  bg?: boolean;
+}
+const { src, alt, caption, credit, creditUrl, license, lang, width = 520, bg = true } = Astro.props;
+---
+<figure class="fig">
+  <div class:list={['fig-img', { bg }]}>
+    <img src={src} alt={alt} loading="lazy" decoding="async" style={`max-width:${width}px`} referrerpolicy="no-referrer" />
+  </div>
+  {(caption || credit) && (
+    <figcaption>
+      {caption && <span>{caption}</span>}
+      {credit && (
+        <span class="credit">
+          {t(lang, 'credit')}: {creditUrl ? <a href={creditUrl} target="_blank" rel="noopener">{credit}</a> : credit}
+          {license && <> · {license}</>}
+        </span>
+      )}
+    </figcaption>
+  )}
+</figure>
+<style>
+  .fig { margin: 1.8rem 0; }
+  .fig-img { display: grid; place-items: center; border-radius: 12px; padding: 1rem; border: 1px solid var(--line); }
+  .fig-img.bg { background: #fff; }
+  .fig-img img { width: 100%; height: auto; }
+  figcaption { margin-top: .55rem; font-size: .87rem; color: var(--muted); display: flex; flex-direction: column; gap: .15rem; }
+  .credit { font-size: .78rem; }
+</style>

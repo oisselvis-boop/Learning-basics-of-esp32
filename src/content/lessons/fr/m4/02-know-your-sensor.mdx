@@ -1,0 +1,101 @@
+---
+title: Connaître son capteur — familles, sorties et fiches techniques
+module: m4
+order: 2
+duration: 30
+summary: Les capteurs se rangent en quelques familles électriques, et chaque famille appelle un étage d’entrée précis. Apprenez à classer un capteur, puis à extraire les huit chiffres qui comptent de sa fiche technique — avec le MQ-3 comme exemple complet.
+objectives:
+  - Classer un capteur selon sa sortie électrique et connaître l’étage d’entrée de chaque famille
+  - Extraire les huit chiffres clés de n’importe quelle fiche technique
+  - Lire la fiche du MQ-3 comme un ingénieur de conception et repérer les pièges
+  - Distinguer un capteur nu d’un module, et savoir ce que le module ajoute
+---
+import Callout from '@/components/Callout.astro';
+import Figure from '@/components/Figure.astro';
+import Refs from '@/components/Refs.astro';
+
+## Classer avant de concevoir
+
+La première question sur un capteur n’est pas « que mesure-t-il ? » mais **« quel type de signal électrique me donne-t-il ? »**. C’est ce qui décide de tout l’étage d’entrée.
+
+| Famille électrique | Comportement | Exemples typiques | Étage d’entrée nécessaire |
+| --- | --- | --- | --- |
+| **Résistive** (modulante) | Sa résistance varie ; il faut l’*exciter* par une tension ou un courant pour la lire | CTN, capteurs de gaz MQ-x, LDR, jauge de contrainte, potentiomètre | Pont diviseur ou pont de Wheatstone, parfois un amplificateur |
+| **Sortie tension** | Fournit une tension proportionnelle à la grandeur | LM35, capteurs à effet Hall, beaucoup de modules « analogiques » | Adaptation de niveau, suiveur, filtre |
+| **Tension faible** | Millivolts ou microvolts | Thermocouple, pont de jauges, piézo | Amplificateur d’instrumentation, masse soignée |
+| **Sortie courant** | Fournit un courant, en général 4–20 mA | Transmetteurs industriels de pression, niveau, débit | Résistance de shunt, protection |
+| **Fréquence / impulsion** | L’information est dans une fréquence ou une largeur d’impulsion | Débitmètres, certains capteurs d’humidité, codeurs | Capture par timer / compteur d’impulsions |
+| **Bus numérique** | Contient son propre CAN ; dialogue en I²C, SPI, UART ou 1-Wire | BME280, DS18B20, MPU6050 | Niveaux logiques et pull-up seulement (module 8) |
+
+Deux mots de vocabulaire aident : un capteur **actif** (générateur) produit de l’énergie à partir du mesurande lui-même (thermocouple, piézo), tandis qu’un capteur **passif** (modulant) ne fait que changer une propriété — comme une résistance — et a besoin d’une excitation externe. Le MQ-3 est un capteur passif : il lui faut un chauffage *et* une tension de mesure.
+
+<Figure lang="fr" src="https://commons.wikimedia.org/wiki/Special:FilePath/NTC_Thermistor.jpg?width=640" alt="Thermistance CTN verte en forme de disque soudée sur une carte d’alimentation" caption="Un capteur résistif : une thermistance CTN (ici utilisée comme limiteur de courant d’appel). La même famille sert à mesurer la température en leçon 4.5." credit="Wikimedia Commons — « NTC Thermistor.jpg »" creditUrl="https://commons.wikimedia.org/wiki/File:NTC_Thermistor.jpg" license="CC BY-SA" width={360} />
+
+## Les huit chiffres à extraire de toute fiche technique
+
+Ouvrez n’importe quelle fiche technique et cherchez ces huit éléments. Notez-les dans un petit tableau avant de tirer le moindre fil : c’est l’entrée de la méthode de dimensionnement de la leçon 4.5.
+
+1. **Alimentation et puissance** — tension(s), courant, puissance de chauffe.
+2. **Type et plage de sortie** — la famille ci-dessus, et la sortie minimale/maximale.
+3. **Fonction de transfert / sensibilité** — l’équation ou la courbe reliant la sortie au mesurande.
+4. **Exactitude et tolérance** — et *dans quelles conditions* elles sont données.
+5. **Impédance de sortie / charge requise** — l’étage suivant peut-il la charger ?
+6. **Temps de réponse et de chauffe** — à quelle vitesse, et au bout de combien de temps est-il stable.
+7. **Dépendances à l’environnement** — température, humidité, sensibilité croisée.
+8. **Valeurs maximales absolues** — ce qui le détruit.
+
+<Callout type="tip" title="Lisez les conditions de test">
+Les chiffres d’une fiche ne sont vrais que dans les conditions indiquées (température, humidité, alimentation, résistance de charge, temps de chauffe). Si votre circuit diffère, vos chiffres différeront. Recopiez les conditions à côté de chaque valeur.
+</Callout>
+
+## Exemple complet : lire la fiche du MQ-3
+
+Le MQ-3 est un capteur semi-conducteur au dioxyde d’étain (SnO₂). Plusieurs fabricants publient des fiches (Hanwei, Winsen) ; les valeurs ci-dessous en sont tirées, avec les liens en fin de leçon.
+
+| Élément | Ce que disent les fiches | Ce que cela implique pour la conception |
+| --- | --- | --- |
+| Mesurande et plage | Vapeur d’alcool, environ **0,04–4 mg/L** | Notre zone 0–1 mg/L est incluse |
+| Principe | Couche de SnO₂ dont la conductivité augmente avec l’alcool | **Rs baisse** quand l’alcool augmente — sortie inversée et non linéaire |
+| Chauffage | **VH = 5,0 V ± 0,2 V**, résistance de chauffe **31 Ω ± 3 Ω**, puissance **≤ 900 mW** | 5² / 31 ≈ 0,8 W, soit environ 150–180 mA selon la tolérance. Prévoyez **200 mA** sur le 5 V ; ne l’alimentez jamais par la broche 3,3 V de l’ESP32 |
+| Tension de circuit | VC ≤ 24 V continu, mesurée aux bornes d’une résistance de charge RL | On utilise VC = 5 V pour que le module fonctionne tel quel |
+| Résistance de mesure | **Rs = 2–20 kΩ sous 0,4 mg/L d’alcool** | **Dispersion d’un facteur 10 entre pièces** : chaque capteur doit être calibré individuellement |
+| Référence R0 | R0 = Rs à 0,4 mg/L dans les conditions indiquées | La courbe de sensibilité est tracée en Rs/R0 — un *rapport*, donc la valeur absolue de RL s’élimine (leçon 4.6) |
+| Sensibilité | Rs(air) / Rs(0,4 mg/L) **≥ 5** | L’air propre donne une résistance bien plus forte que l’alcool |
+| Conditions de test | 20 °C, 65 % HR, RL = 200 kΩ sur la courbe, préchauffe **de plus de 48 h** | Rodez un capteur neuf, et attendez-vous à une dérive si votre pièce est à 30 °C et 80 % HR |
+| Environnement | Courbes température/humidité fournies | L’exactitude dépend de la pièce : la compensation est une option avancée |
+| Puissance dans le capteur | Ps = VC² · Rs / (Rs + RL)² | Maximale quand Rs = RL ; reste de l’ordre du milliwatt avec RL ≥ quelques kΩ |
+
+<Callout type="warning" title="Deux pièges classiques">
+1. **Les dessins de brochage.** Pololu signale que l’un des deux dessins de boîtier de la fiche MQ-3 courante est faux : vérifiez les broches au multimètre (les broches de chauffe montrent ≈ 31 Ω).
+2. **La résistance de charge des modules.** Les modules soudent leur propre RL (parfois un potentiomètre). Sa valeur change la plage de sortie et l’impédance vue par l’ESP32. **Mesurez-la** (hors tension, ohmmètre entre AO et GND, capteur retiré ou en sachant qu’il est en parallèle) avant tout dimensionnement.
+</Callout>
+
+## Capteur nu ou module
+
+Un *module* MQ-3 typique ajoute au capteur nu :
+
+- la résistance de charge RL, qui produit la sortie analogique **AO** ;
+- un comparateur (souvent un LM393) et un potentiomètre, qui produisent une sortie numérique **DO** basculant à un niveau réglable ;
+- une LED de mise sous tension et un condensateur de découplage.
+
+Pour une mesure, on n’utilise que **AO** : DO jette l’information dont on a besoin (combien d’alcool, et pas seulement « au-dessus d’un réglage »). Le module est pratique, mais l’ingénieur doit quand même connaître RL — la fiche du module la donne rarement.
+
+<Callout type="project" title="Dans notre projet">
+Remplissez ce tableau pour **votre** module avant la leçon 4.5 : courant de chauffe mesuré au multimètre en série, RL mesurée, tension AO en air propre après 10 minutes de chauffe, tension AO près d’un coton imbibé de gel hydroalcoolique. Ces quatre valeurs pilotent tous les choix suivants.
+</Callout>
+
+## Au-delà du MQ-3 : même méthode, autres capteurs
+
+- **Thermistance CTN** — la fiche donne R25 (par ex. 10 kΩ), la constante B (par ex. 3950 K), la tolérance, et la *constante de dissipation* (mW/°C) qui limite l’auto-échauffement.
+- **Transmetteur 4–20 mA** — la fiche donne l’étendue associée à 4 et 20 mA, la plage d’alimentation de boucle, et les courants de défaut sous 4 mA ou au-delà de 20 mA.
+- **Capteur de courant ACS712** — sortie ratiométrique centrée sur VCC/2, sensibilité en mV/A, charge minimale requise, bande passante réglée par un condensateur externe.
+
+Les quatre sont dimensionnés côte à côte en leçon 4.5.
+
+## Vérifiez vos acquis
+
+- Un thermocouple est-il actif ou passif ? Quel étage d’entrée lui faut-il ?
+- Pourquoi la dispersion de Rs (2–20 kΩ) oblige-t-elle à calibrer chaque MQ-3 ?
+- Calculez le courant de chauffe aux extrêmes de la tolérance (28 Ω et 34 Ω).
+
+<Refs lang="fr" ids={['mq3-hanwei', 'mq3-winsen', 'pololu-mq3', 'acs712', 'ti-420']} />

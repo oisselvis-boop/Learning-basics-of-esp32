@@ -1,0 +1,99 @@
+---
+title: Interrupts and deferred processing
+module: m7
+order: 5
+duration: 30
+summary: Interrupts run above every task. Learn the rules for ISRs under FreeRTOS, the FromISR API and portYIELD_FROM_ISR, the deferred-interrupt pattern, and critical sections on a dual-core chip.
+objectives:
+  - Explain where interrupts sit relative to task priorities
+  - Use only FromISR functions inside an ISR and request a context switch correctly
+  - Implement the deferred-interrupt pattern with a notification or a queue
+  - Protect data shared with an ISR using a dual-core-safe critical section
+---
+import Callout from '@/components/Callout.astro';
+import Video from '@/components/Video.astro';
+import Refs from '@/components/Refs.astro';
+
+## Interrupts are above every task
+
+A hardware interrupt suspends whatever is running — even the highest-priority task — and executes an **interrupt service routine (ISR)**. In most RTOSes, including FreeRTOS, interrupts therefore behave as if they had a priority higher than every task. This is powerful (minimal latency) and dangerous (a long ISR delays everything, including the scheduler).
+
+## The rules for an ISR under FreeRTOS
+
+1. **Be short.** Record the event, hand it over, return. No processing.
+2. **Never block.** No `vTaskDelay`, no waiting on a queue, no `Serial.print`, no `malloc`.
+3. **Use only the `…FromISR()` API** (`xQueueSendFromISR`, `xSemaphoreGiveFromISR`, `vTaskNotifyGiveFromISR`, `xEventGroupSetBitsFromISR`). The normal functions may try to block or reschedule and corrupt the kernel.
+4. **Request a context switch** if the ISR woke a task more important than the one it interrupted: pass a `BaseType_t` flag to the FromISR call and end with `portYIELD_FROM_ISR(flag)`. Otherwise the woken task waits until the next tick.
+5. On the ESP32, mark ISRs **`IRAM_ATTR`** so they live in RAM and can run while the flash is busy.
+
+## The deferred-interrupt pattern
+
+The ISR only signals; a **handler task** (usually high priority) does the actual work, with access to the full API.
+
+```cpp
+TaskHandle_t hButton;
+
+void IRAM_ATTR isrButton() {
+  BaseType_t woken = pdFALSE;
+  vTaskNotifyGiveFromISR(hButton, &woken);   // "one more press"
+  portYIELD_FROM_ISR(woken);                 // switch now if hButton is more urgent
+}
+
+void taskButton(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   // sleep until notified
+    vTaskDelay(pdMS_TO_TICKS(30));             // debounce in the TASK, not in the ISR
+    if (digitalRead(4) == LOW) startTest();    // full API available here
+  }
+}
+
+void setup() {
+  pinMode(4, INPUT_PULLUP);
+  xTaskCreatePinnedToCore(taskButton, "button", 2048, NULL, 3, &hButton, 1);
+  attachInterrupt(digitalPinToInterrupt(4), isrButton, FALLING);
+}
+```
+
+When the event carries **data** (which button, a timestamp, a byte received), send it through a queue with `xQueueSendFromISR()` instead — that is what our case study does, so that buttons and web commands arrive through the same queue.
+
+<Callout type="tip" title="Debounce placement">
+Debouncing with a delay inside an ISR is forbidden. Either ignore edges that are too close in time inside the ISR (cheap timestamp check), or debounce in the handler task as above.
+</Callout>
+
+## Sharing data with an ISR: critical sections
+
+A queue or notification is the cleanest way. If you must share a small variable with an ISR, protect the accesses with a **critical section**, which disables interrupts on the current core. On the dual-core ESP32 a critical section also needs a **spinlock** so the other core cannot enter simultaneously:
+
+```cpp
+portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+volatile uint32_t pulses = 0;
+
+void IRAM_ATTR isrPulse() {
+  portENTER_CRITICAL_ISR(&mux);
+  pulses++;
+  portEXIT_CRITICAL_ISR(&mux);
+}
+
+uint32_t readAndClear() {             // called from a task
+  portENTER_CRITICAL(&mux);
+  uint32_t n = pulses; pulses = 0;
+  portEXIT_CRITICAL(&mux);
+  return n;
+}
+```
+
+Keep critical sections to a few instructions: interrupts are blocked while you are inside.
+
+<Video lang="en" id="qsflCf6ahXU" title="Introduction to RTOS Part 9 — Hardware Interrupts" publisher="DigiKey · Shawn Hymel" />
+
+<Callout type="project" title="In our project">
+The two buttons trigger `FALLING`-edge ISRs that reject edges closer than 200 ms and post `EV_BTN_TEST` / `EV_BTN_MOTOR` with `xQueueSendFromISR()`, then call `portYIELD_FROM_ISR()`. The decision task — not the ISR — decides whether a test may start.
+</Callout>
+
+## Check yourself
+
+- Why is `Serial.println()` forbidden in an ISR?
+- What happens if you forget `portYIELD_FROM_ISR()`? Is the event lost?
+- Why does a plain “disable interrupts” not protect a variable on a dual-core ESP32?
+
+<Refs lang="en" ids={['freertos-book', 'dk-rtos-series', 'idf-smp', 'hymel-code']} />

@@ -1,0 +1,94 @@
+---
+title: The measurement chain
+module: m4
+order: 1
+duration: 25
+summary: Every embedded product that measures something follows the same six-link chain. Learn the links, the vocabulary engineers use to specify them, and the rule that errors are never fixed downstream.
+objectives:
+  - Name the six links of a measurement chain and the job of each
+  - Map very different products (thermostat, industrial loop, breathalyzer) onto the same chain
+  - Use the vocabulary of a measurement specification precisely
+  - Explain why the analog front-end matters more than the firmware filter
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import ChainDiagram from '@/components/diagrams/ChainDiagram.astro';
+import Refs from '@/components/Refs.astro';
+
+## Why start here?
+
+Every embedded product that *measures* — a thermostat, a smart meter, a pipeline pressure monitor, a glucose meter, our connected breathalyzer — solves the same problem: a **physical quantity** must become a **number the firmware can trust**, and that number must lead to a **decision**. Engineers call the path between the two a *measurement chain* (or *signal chain*, or *acquisition chain*).
+
+If you understand the chain in general, every new sensor becomes a variation on a theme you already know. That is the approach of this whole module: general principle → our breathalyzer → other projects.
+
+<Diagram caption="The six links of any measurement chain. Lesson 4.3 covers link 3, lesson 4.4 link 4, lesson 4.6 link 5.">
+  <ChainDiagram lang="en" highlight={2} />
+</Diagram>
+
+## The six links
+
+1. **Physical quantity (the measurand).** What you actually want to know: alcohol concentration in exhaled air, a temperature, a pressure, a current.
+2. **Transducer.** Converts the quantity into an electrical change: a resistance that varies (thermistor, MQ-3 gas sensor, strain gauge), a voltage (thermocouple, Hall sensor), a current (4–20 mA transmitter) or a digital word (sensors with a built-in converter).
+3. **Analog conditioning.** Adapts that electrical change to what the converter expects: change the scale, shift the level, raise the impedance, amplify a tiny signal, remove noise, protect the input.
+4. **Analog-to-digital converter (ADC).** Takes samples at regular instants and turns each into an integer (12 bits on the ESP32: 0 to 4095).
+5. **Digital processing.** Averages, filters, removes spikes, converts the integer back to physical units (linearisation) and corrects the known errors (calibration).
+6. **Decision or output.** Compares to a threshold, displays, controls an actuator, sends to a phone or a server.
+
+<Callout type="key" title="The golden rule">
+An error introduced at one link **cannot be repaired by a later link**. A signal clipped before the ADC is lost forever; an alias created by sampling cannot be filtered out afterwards; a sensor that was never calibrated gives a precise but wrong number. This is why conditioning and sizing (links 2–4) get most of this module.
+</Callout>
+
+## One chain, many products
+
+| Link | Room thermostat | Industrial pressure loop | Solar dryer | **Our breathalyzer** |
+| --- | --- | --- | --- | --- |
+| Measurand | Air temperature | Pipe pressure 0–10 bar | Drying-chamber temperature 20–80 °C | Alcohol in breath, 0–1 mg/L |
+| Transducer | NTC thermistor | Pressure transmitter | NTC thermistor | MQ-3 tin-oxide sensor |
+| Electrical output | Resistance | Current 4–20 mA | Resistance | Resistance → voltage on AO (0–5 V) |
+| Conditioning | Divider | Shunt resistor + protection | Divider sized for linearity | Divider 5 V → ADC range, RC filter |
+| ADC | MCU ADC | MCU ADC or 24-bit ΔΣ | ESP32 ADC | ESP32 ADC1, GPIO 34 |
+| Processing | Beta equation | Linear scaling, fault detection | Beta / Steinhart–Hart | Averaging, EMA, power-law curve, R0 calibration |
+| Decision | Heater on/off | Alarm, SCADA | Fan / heater control | Allow start or lock the wheel |
+
+Notice that the *structure* never changes — only the component choices and the numbers. Lesson 4.5 sizes all four of these chains with one method.
+
+## The vocabulary of a measurement specification
+
+Engineers do not say “the sensor is good”. They say *what* is good, with numbers. Learn these words precisely; they appear in every datasheet and in every design review.
+
+| Term | Meaning | Breathalyzer example |
+| --- | --- | --- |
+| **Range** (span) | Minimum and maximum values you must measure | 0 to 1 mg/L of breath alcohol |
+| **Resolution** | Smallest change the system can *display* | about 0.001 mg/L after the ADC (lesson 4.5) |
+| **Accuracy** | How close the result is to the true value | dominated by the MQ-3, temperature and humidity: a few tens of % without calibration |
+| **Precision** (repeatability) | How close repeated results are to each other | measured by blowing the same sample 10 times |
+| **Sensitivity** | Output change per unit of input change | volts per mg/L at the decision threshold |
+| **Linearity** | How far the transfer curve is from a straight line | strongly non-linear: a power law |
+| **Offset & drift** | Output with zero input; its slow change with time and temperature | clean-air value changes with temperature, humidity and ageing |
+| **Response time** | Time to reach a given fraction of the final value | seconds — the sensor, not the electronics, is the slow part |
+| **Noise** | Random fluctuation superimposed on the signal | reduced by averaging and filtering |
+
+<Callout type="warning" title="Resolution is not accuracy">
+A 12-bit ADC shows 4096 levels, so it is tempting to announce “0.001 mg/L precision”. That is only the resolution. If the sensor drifts by 20 % with humidity, the *accuracy* is 20 %, whatever the number of digits on the screen. Always state both — and state accuracy honestly.
+</Callout>
+
+## Where the effort goes
+
+Beginners spend their time on the firmware filter. Experienced engineers spend it on the left half of the chain, because:
+
+- the transducer sets the best accuracy you can ever reach;
+- the conditioning decides whether the ADC sees a clean, well-scaled signal or a noisy, clipped one;
+- the ADC's own limits (range, non-linearity, sampling) must be respected *in the hardware*.
+
+The firmware then only has to polish a signal that is already good.
+
+<Callout type="project" title="In our project">
+The breathalyzer's chain is: breath → MQ-3 (resistance) → module load resistor (voltage on AO, 0–5 V) → divider and RC filter → ESP32 ADC1 on GPIO 34 → averaging, EMA filter, power-law conversion and R0 calibration → threshold at 0.25 mg/L → allow start or lock the wheel. Each lesson of this module sizes one of these links.
+</Callout>
+
+## Check yourself
+
+- Draw the chain of a product you own (a phone's light sensor, a kitchen scale…). Which link is the least accurate?
+- Why would adding a better firmware filter not fix a signal that reaches 3.3 V at the ADC pin?
+
+<Refs lang="en" ids={['sparkfun-dividers', 'adi-mt002', 'ti-cookbook']} />

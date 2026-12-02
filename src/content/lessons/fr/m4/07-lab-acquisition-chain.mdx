@@ -1,0 +1,117 @@
+---
+title: "TP — construire et valider la chaîne d’acquisition de l’éthylotest"
+module: m4
+order: 7
+duration: 120
+kind: lab
+summary: Un TP en trois parties. Caractériser le CAN de l’ESP32, construire et vérifier l’étage MQ-3 dimensionné, puis enregistrer, tracer, ajuster et calibrer. Se termine par des critères d’acceptation et les livrables du rapport.
+objectives:
+  - Mesurer la vraie courbe de transfert du CAN de votre ESP32
+  - Construire l’étage MQ-3 dimensionné et vérifier chaque nœud au multimètre
+  - Enregistrer des données en CSV et tracer le signal brut et filtré
+  - Calibrer R0 et valider la décision au seuil
+---
+import Callout from '@/components/Callout.astro';
+import Refs from '@/components/Refs.astro';
+
+<Callout type="info" title="Matériel">
+ESP32 DevKit, module MQ-3, potentiomètre 10 kΩ, résistances 47 kΩ × 2 (ou 10 kΩ × 2 si la RL de votre module ≈ 1 kΩ), condensateurs céramiques 1 µF et 100 nF, multimètre, alimentation régulée 5 V (LM2596 réglé à 5,0 V), câble USB, un PC avec Python 3 (numpy, matplotlib), du gel hydroalcoolique sur un coton dans un sachet fermé.
+</Callout>
+
+## Partie A — Caractériser le CAN (30 min)
+
+1. Câblez un potentiomètre de 10 kΩ entre 3,3 V et GND, curseur sur **GPIO 34**, 100 nF entre GPIO 34 et GND.
+2. Téléversez ce programme :
+
+```cpp
+void setup() { Serial.begin(115200); analogSetPinAttenuation(34, ADC_11db); }
+void loop() {
+  uint32_t s = 0; for (int i = 0; i < 64; i++) s += analogReadMilliVolts(34);
+  Serial.printf("%lu\n", s / 64); delay(500);
+}
+```
+
+3. Pour 10 positions de 0 à 3,3 V, notez la tension au multimètre et la valeur affichée.
+4. Tracez *erreur = CAN − multimètre* en fonction de la tension du multimètre.
+
+**Attendu :** lecture à 0 sous ≈ 150 mV, faible erreur au milieu, erreur croissante au-delà de ≈ 2,5 V, saturation vers 3,1 V. Gardez ce graphique : il justifie votre choix de pont dans le rapport.
+
+## Partie B — Construire et vérifier l’étage d’entrée (40 min)
+
+1. **Mesurez RL** sur votre module (hors tension). Choisissez le pont avec la règle R1 + R2 ≥ 10 × RL (leçon 4.5).
+2. Alimentez le module par le régulateur 5 V — **pas** par la broche 3,3 V de l’ESP32. Reliez toutes les masses.
+3. Câblez AO → R1 → GPIO 34, R2 de GPIO 34 à GND, 1 µF de GPIO 34 à GND.
+4. Laissez chauffer le capteur au moins 10 minutes (un capteur neuf demande un rodage de plusieurs heures pour être stable — lancez-le la veille).
+5. Vérifiez au multimètre et remplissez le tableau :
+
+| Nœud | Air propre (attendu) | Air propre (mesuré) | Près du gel (mesuré) |
+| --- | --- | --- | --- |
+| Courant de chauffe | 150–180 mA | | — |
+| AO | faible (≈ 0,1–1 V selon RL) | | |
+| GPIO 34 | AO / 2 | | |
+| mV affichés | ≈ GPIO 34 | | |
+
+<Callout type="warning" title="Sécurité">
+Le chauffage devient chaud. Ne reliez jamais AO à l’ESP32 sans le pont. N’approchez le gel du capteur chaud que quelques secondes : il faut de la vapeur, pas du liquide.
+</Callout>
+
+## Partie C — Enregistrer, tracer, ajuster, calibrer (50 min)
+
+### 1. Enregistrer en CSV à 10 Hz
+
+```cpp
+const float DIVIDER = 2.0f;               // 47k/47k
+float ema = 0;
+void setup() { Serial.begin(115200); analogSetPinAttenuation(34, ADC_11db); Serial.println("t_ms,raw_mv,ema_mv"); }
+void loop() {
+  static uint32_t t0 = millis();
+  uint32_t s = 0; for (int i = 0; i < 16; i++) s += analogReadMilliVolts(34);
+  float mv = s / 16.0f;
+  ema = 0.3f * mv + 0.7f * ema;
+  Serial.printf("%lu,%.1f,%.1f\n", millis() - t0, mv, ema);
+  delay(100);
+}
+```
+
+Enregistrez 60 s d’air propre, approchez le coton pendant 5 s, retirez-le, et enregistrez le retour. Copiez la sortie du moniteur série dans `log.csv`.
+
+### 2. Tracer
+
+```python
+import numpy as np, matplotlib.pyplot as plt
+d = np.genfromtxt("log.csv", delimiter=",", names=True)
+plt.plot(d["t_ms"]/1000, d["raw_mv"], alpha=.4, label="brut (moyenne de 16)")
+plt.plot(d["t_ms"]/1000, d["ema_mv"], label="EMA α=0,3")
+plt.xlabel("temps (s)"); plt.ylabel("mV sur GPIO 34"); plt.legend(); plt.grid(); plt.show()
+```
+
+Observez : le niveau de bruit en air propre, le temps de montée (secondes), et le lent retour (souvent une minute ou plus).
+
+### 3. Ajuster la courbe et calibrer
+
+1. Ajustez A et B à partir de la courbe de la fiche avec le script de la leçon 4.6.
+2. Calculez la moyenne de Rs (en unités de RL) sur 30 s d’air propre, puis R0 = Rs_air / 60.
+3. Convertissez le maximum enregistré près du gel en mg/L. Il doit être nettement au-dessus de 0,25 mg/L.
+
+## Critères d’acceptation
+
+| Critère | Objectif |
+| --- | --- |
+| Tension sur la broche, pire cas (AO = 5 V) | ≤ 2,5 V |
+| Lecture en air propre après chauffe | stable à ±5 % sur 60 s |
+| Zone du seuil (≈ 1,25 V sur la broche) | dans 150–2450 mV |
+| Test au gel | détecté au-dessus du seuil en moins de 5 s |
+| Retour | repasse sous le seuil en moins de 2 min |
+| Répétabilité | 5 essais, même décision à chaque fois |
+
+## Livrables du rapport
+
+- Le graphique d’erreur du CAN (partie A) et votre conclusion sur la fenêtre utilisable.
+- Le tableau des nœuds rempli (partie B) avec votre RL et le pont choisi, justifié par la méthode de la leçon 4.5.
+- Le graphique brut/EMA, A et B de votre ajustement, votre R0, et le tableau d’acceptation rempli.
+
+<Callout type="project" title="La suite">
+Vous disposez maintenant d’une chaîne d’acquisition validée. Le module 7 transforme le firmware qui l’entoure en tâches FreeRTOS coopérantes — la tâche capteur exécutera exactement ce code toutes les 100 ms.
+</Callout>
+
+<Refs lang="fr" ids={['rnt-adc', 'dbe-adc', 'mq3-hanwei', 'esp-adc-blog']} />

@@ -1,0 +1,38 @@
+---
+import { t, type Lang } from '@/i18n/ui';
+interface Props { id: string; title: string; lang: Lang; publisher?: string; start?: number; }
+const { id, title, lang, publisher, start } = Astro.props;
+const src = `https://www.youtube-nocookie.com/embed/${id}?rel=0${start ? `&start=${start}` : ''}&autoplay=1`;
+const thumb = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+---
+<figure class="video">
+  <button class="video-facade" data-video-src={src} aria-label={`${t(lang, 'video.play')}: ${title}`} style={`background-image:url(${thumb})`}>
+    <span class="play" aria-hidden="true">▶</span>
+  </button>
+  <figcaption>
+    <strong>{title}</strong>{publisher && <> — {publisher}</>}
+    <span class="hint">{t(lang, 'video.privacy')} <a href={`https://www.youtube.com/watch?v=${id}`} target="_blank" rel="noopener">youtube.com</a></span>
+  </figcaption>
+</figure>
+<script>
+  document.querySelectorAll<HTMLButtonElement>('[data-video-src]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const f = document.createElement('iframe');
+      f.src = b.dataset.videoSrc!;
+      f.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture';
+      f.allowFullscreen = true;
+      f.title = b.getAttribute('aria-label') || 'video';
+      b.replaceWith(f);
+    });
+  });
+</script>
+<style>
+  .video { margin: 1.8rem 0; }
+  .video-facade, .video :global(iframe) { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 12px; display: block; }
+  .video-facade { position: relative; cursor: pointer; background-size: cover; background-position: center; background-color: #0f172a; }
+  .video-facade::after { content: ''; position: absolute; inset: 0; border-radius: 12px; background: linear-gradient(180deg, rgba(0,0,0,0) 40%, rgba(0,0,0,.45)); }
+  .play { position: absolute; z-index: 1; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 72px; height: 50px; border-radius: 14px; background: #e62117; color: #fff; display: grid; place-items: center; font-size: 1.4rem; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+  .video-facade:hover .play { background: #c4150d; }
+  figcaption { margin-top: .55rem; font-size: .9rem; color: var(--ink-2); display: flex; flex-direction: column; }
+  .hint { font-size: .78rem; color: var(--muted); }
+</style>

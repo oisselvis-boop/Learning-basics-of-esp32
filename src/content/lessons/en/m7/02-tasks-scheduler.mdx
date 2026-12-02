@@ -1,0 +1,119 @@
+---
+title: Tasks and the scheduler
+module: m7
+order: 2
+duration: 40
+summary: What a task is, the four states it moves through, how the fixed-priority preemptive scheduler decides who runs — and how all of this works on the dual-core ESP32, where stacks are counted in bytes and tasks can be pinned to a core.
+objectives:
+  - Describe a task (function, stack, priority, state) and its four states
+  - Predict which task runs, using the fixed-priority preemptive rules
+  - Create and pin tasks with xTaskCreatePinnedToCore() and size their stacks
+  - Assign priorities with a rational rule rather than by guessing
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import Video from '@/components/Video.astro';
+import TaskStates from '@/components/diagrams/TaskStates.astro';
+import SchedTimeline from '@/components/diagrams/SchedTimeline.astro';
+import Refs from '@/components/Refs.astro';
+
+## What a task is
+
+A **task** is a C function that never returns, plus everything the kernel needs to run it as if it owned the CPU:
+
+- its **own stack** (local variables, return addresses, saved registers when it is switched out);
+- a **priority** — a number; a larger number means more urgent;
+- a **state** — whether it is running, ready, waiting, or suspended;
+- a **control block** (TCB) the kernel uses to keep track of it.
+
+```cpp
+void taskBlink(void* param) {          // a task: an infinite loop
+  pinMode(2, OUTPUT);
+  for (;;) {
+    digitalWrite(2, !digitalRead(2));
+    vTaskDelay(pdMS_TO_TICKS(500));    // BLOCK for 500 ms -> other tasks can run
+  }
+  // never reached; a task that ends must call vTaskDelete(NULL)
+}
+```
+
+## The four states
+
+<Diagram caption="Task states and the events that move a task between them. Blocked tasks consume no CPU time at all.">
+  <TaskStates lang="en" />
+</Diagram>
+
+The single most important idea: **a blocked task costs nothing**. `vTaskDelay()`, waiting on a queue, a semaphore or a notification all put the task in the Blocked state until something happens. Well-written RTOS code spends most of its time blocked.
+
+## The scheduling rules (FreeRTOS)
+
+1. **Fixed priorities, preemptive.** On each core, the scheduler always runs the highest-priority task that is *Ready*. When a higher-priority task becomes ready (its delay expired, a message arrived), it **preempts** the running task immediately.
+2. **Time slicing among equals.** Tasks of the same priority share the CPU in turn, switching at each tick interrupt (1 ms with the Arduino-ESP32 core).
+3. **Idle task.** When nothing else is ready, the idle task (priority 0) runs; it also performs housekeeping such as freeing the memory of deleted tasks.
+
+<Diagram caption="A preemptive schedule for three of our tasks. The motor task (priority 4) wakes every 20 ms and immediately takes the CPU; a button interrupt runs above every task and hands work to a task through a queue.">
+  <SchedTimeline lang="en" />
+</Diagram>
+
+<Callout type="warning" title="Starvation">
+Rule 1 has a dark side: a high-priority task that never blocks **starves** every lower-priority task — including the idle task, which triggers the watchdog. Every task must block regularly.
+</Callout>
+
+## The ESP32 specifics
+
+The ESP32 has two cores. Espressif's FreeRTOS is a symmetric-multiprocessing (SMP) variant of vanilla FreeRTOS, with three things to remember:
+
+- **Core 0** (“PRO_CPU”) runs Wi-Fi, Bluetooth and system tasks; **core 1** (“APP_CPU”) runs `loopTask`. Keep time-critical application tasks on core 1, away from radio activity.
+- Create tasks with `xTaskCreatePinnedToCore()`; its last argument is the core (0, 1, or `tskNO_AFFINITY`).
+- **Stack sizes are given in bytes**, whereas vanilla FreeRTOS counts them in words. Examples written for other chips must be converted.
+
+```cpp
+TaskHandle_t hBlink;
+
+void setup() {
+  xTaskCreatePinnedToCore(
+    taskBlink,   // function
+    "blink",     // name, for debugging
+    2048,        // stack in BYTES on ESP32
+    NULL,        // parameter passed to the function
+    1,           // priority (higher = more urgent)
+    &hBlink,     // handle, to control or inspect the task later
+    1);          // core 1
+}
+
+void loop() { vTaskDelete(NULL); }   // optional: free loopTask if everything lives in tasks
+```
+
+### Sizing a stack
+
+Start generous (2–4 KB for simple tasks, 6–8 KB for anything that builds strings, uses `printf` or the network), then **measure**: `uxTaskGetStackHighWaterMark(handle)` returns the minimum free stack the task has ever had. Keep at least 20 % margin and shrink the rest. A stack overflow corrupts memory and causes random crashes — lesson 7.6.
+
+## Choosing priorities rationally
+
+Do not number tasks by importance “feeling”. Use two rules:
+
+1. **Rate-monotonic rule**: the shorter a task's period (or the tighter its deadline), the higher its priority.
+2. **Safety override**: a task whose late execution is dangerous goes higher.
+3. **Best-effort work** (web server, logging) goes lowest.
+
+| Task | Period / deadline | Safety | Priority |
+| --- | --- | --- | --- |
+| Motor ramp & braking | 20 ms | yes | 4 |
+| Sensor sampling | 100 ms | indirect | 3 |
+| Decision (state machine) | event-driven, must react within ~100 ms | yes | 2 |
+| Alarm LEDs/buzzer | 50 ms, but cosmetic jitter is fine | no | 2 |
+| Web server | best effort | no | 1 |
+
+<Video lang="en" id="JIr7Xm_riRs" title="Introduction to RTOS Part 2 — Getting Started with FreeRTOS" publisher="DigiKey · Shawn Hymel" />
+<Video lang="en" id="95yUbClyf3E" title="Introduction to RTOS Part 3 — Task Scheduling" publisher="DigiKey · Shawn Hymel" />
+
+<Callout type="project" title="In our project">
+Five tasks, priorities 4-3-2-2-1, all on core 1 except the web server on core 0 next to the Wi-Fi stack. The full table and code are in lesson 7.7.
+</Callout>
+
+## Check yourself
+
+- Two tasks of priority 2 never block. What happens to a priority-1 task? To a priority-3 task?
+- A vanilla-FreeRTOS example uses a stack depth of 1024. How many bytes is that on a 32-bit MCU, and what do you pass on the ESP32?
+
+<Refs lang="en" ids={['dk-rtos-series', 'freertos-book', 'idf-smp', 'idf-freertos', 'hymel-code']} />

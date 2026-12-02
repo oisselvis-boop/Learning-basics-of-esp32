@@ -1,0 +1,104 @@
+---
+title: Pièges, débogage et dimensionnement
+module: m7
+order: 6
+duration: 35
+summary: Les cinq bogues RTOS classiques — débordement de pile, famine, condition de course, interblocage et inversion de priorité — comment reconnaître chacun à ses symptômes, comment l’éviter, et les outils pour mesurer piles, tas et minutage sur l’ESP32.
+objectives:
+  - Reconnaître les cinq bogues RTOS classiques à leurs symptômes
+  - Dimensionner les piles à partir de mesures
+  - Utiliser le chien de garde des tâches comme filet de sécurité, pas comme béquille
+  - Éviter l’interblocage par l’ordre des verrous et les délais
+  - Mesurer le minutage avec des journaux et une GPIO + analyseur logique
+---
+import Callout from '@/components/Callout.astro';
+import Video from '@/components/Video.astro';
+import Refs from '@/components/Refs.astro';
+
+## Les cinq bogues classiques
+
+| Bogue | Symptôme typique | Cause | Prévention |
+| --- | --- | --- | --- |
+| **Débordement de pile** | plantages aléatoires, « Guru Meditation », variables corrompues, souvent après l’ajout d’un `printf` ou d’un gros tableau local | pile trop petite | mesurer la marque de hautes eaux ; gros tampons en statique ou dans le tas |
+| **Famine** | certaines tâches ne tournent jamais ; redémarrage par le chien de garde | une tâche plus prioritaire ne se bloque jamais | chaque tâche se bloque ; priorités rationnelles |
+| **Condition de course** | valeurs fausses « parfois » ; disparaît avec des traces de débogage | données partagées non protégées | files, mutex, sections critiques, atomiques |
+| **Interblocage** | deux tâches ou plus se figent pour toujours | attente circulaire sur des verrous | ordre fixe des verrous, délais, moins de verrous |
+| **Inversion de priorité** | une tâche prioritaire est en retard alors que le processeur semble « assez libre » | une tâche basse tient un verrou, une moyenne la préempte | utiliser un **mutex** (héritage de priorité), sections critiques courtes |
+
+## Débordement de pile : mesurer, ne pas deviner
+
+```cpp
+// affiche toutes les 10 s le minimum de pile libre (octets sur ESP32) de chaque tâche
+Serial.printf("motor %u  sensor %u  web %u  heap %u\n",
+  uxTaskGetStackHighWaterMark(hMotor),
+  uxTaskGetStackHighWaterMark(hSensor),
+  uxTaskGetStackHighWaterMark(NULL),       // NULL = la tâche appelante
+  ESP.getFreeHeap());
+```
+
+Faites fonctionner toutes les fonctions (page web ouverte, tests, alarmes) pendant plusieurs minutes, relevez le minimum, et fixez chaque pile à la quantité utilisée + au moins 20 %. Ce qui consomme de la pile : les fonctions de la famille `printf`, la manipulation de `String`, les gros tableaux locaux, la récursion profonde. ESP-IDF peut aussi détecter un débordement à l’exécution (options « stack canary » / point d’arrêt dans menuconfig).
+
+## Famine et chien de garde des tâches
+
+ESP-IDF inclut un **chien de garde des tâches (TWDT)** qui redémarre la puce (ou affiche un avertissement) quand une tâche surveillée ne s’est pas manifestée depuis quelques secondes. Par défaut il surveille les tâches idle : si la tâche idle ne peut pas tourner, une tâche monopolise le processeur.
+
+- Traitez un message du TWDT comme un **bogue de conception** (une tâche qui ne se bloque jamais), pas comme quelque chose à faire taire.
+- Pour une tâche critique, abonnez-la explicitement (`esp_task_wdt_add(NULL)`) et appelez `esp_task_wdt_reset()` dans sa boucle : si elle se fige, le système redémarre dans son état sûr (roue bloquée).
+
+## Interblocage
+
+La tâche A tient le mutex 1 et attend le 2 ; la tâche B tient le 2 et attend le 1. Aucune ne peut continuer.
+
+- **Ordre des verrous** : toutes les tâches prennent les mutex dans le même ordre global (toujours 1 puis 2).
+- **Délais** : jamais `portMAX_DELAY` sur un mutex en production ; en cas de délai dépassé, relâchez ce que vous tenez, journalisez, réessayez.
+- **Moins de verrous** : une *tâche gardienne* qui possède seule une ressource (les autres lui envoient des requêtes par une file) supprime complètement le verrou — notre tâche de décision est exactement la gardienne de l’état du système.
+
+<Video lang="fr" id="hRsWi4HIENc" title="Introduction to RTOS Part 10 — Deadlock and Starvation (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+## Voir le minutage
+
+Les journaux disent *ce qui* s’est passé ; pour voir *quand*, basculez une GPIO libre au début et à la fin d’une tâche et observez-la à l’analyseur logique ou à l’oscilloscope :
+
+```cpp
+void taskMotor(void*) {
+  TickType_t last = xTaskGetTickCount();
+  for (;;) {
+    digitalWrite(DEBUG_PIN, HIGH);   // début du travail
+    rampAndDrive();
+    digitalWrite(DEBUG_PIN, LOW);    // fin du travail
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(20));
+  }
+}
+```
+
+La trace montre la vraie période, la gigue, le temps d’exécution et les préemptions — des informations qu’aucun `printf` ne peut donner sans perturber le minutage. Les statistiques d’exécution (`vTaskGetRunTimeStats`, si activées dans la configuration) donnent la part de processeur de chaque tâche.
+
+## Mémoire : tas et fragmentation
+
+Créer des tâches, des files et des `String` utilise le tas. Surveillez `ESP.getFreeHeap()` et le plus grand bloc libre sur des heures : une baisse régulière est une fuite ; un total libre important mais un plus grand bloc petit est de la fragmentation. Préférez créer tous les objets RTOS une fois au démarrage et réutiliser les tampons.
+
+<Video lang="fr" id="Qske3yZRW5I" title="Introduction to RTOS Part 4 — Memory Management (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+## Liste de contrôle avant de livrer
+
+- [ ] Chaque tâche se bloque (délai, file, sémaphore, notification) à chaque itération.
+- [ ] Les priorités suivent périodes et échéances ; le travail « au mieux » est tout en bas.
+- [ ] Aucune variable partagée n’est écrite par deux tâches sans protection.
+- [ ] Mutex : même ordre partout, délais, sections courtes, jamais dans une ISR.
+- [ ] ISR : courtes, `IRAM_ATTR`, API FromISR, `portYIELD_FROM_ISR`.
+- [ ] Marques de hautes eaux des piles mesurées, marge ≥ 20 %.
+- [ ] Tas stable sur une longue durée.
+- [ ] État sûr au redémarrage (roue bloquée) vérifié en débranchant en plein test.
+
+<Callout type="project" title="Dans notre projet">
+Le code de l’étude de cas affiche une ligne `[STACK]` toutes les 10 s avec la marque de hautes eaux des cinq tâches et le tas libre — utilisez-la pour ajuster les tailles de pile. La tâche de décision est l’unique propriétaire (gardienne) de l’état : aucun mutex n’est jamais pris pendant qu’un autre est tenu.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Après l’ajout d’un `Serial.printf` avec six flottants, la tâche capteur plante au hasard. Premier suspect ? Comment le confirmer ?
+- Expliquez comment une tâche gardienne supprime un risque d’interblocage.
+
+<Video lang="fr" id="LPSHUcH5aQc" title="Introduction to RTOS Part 12 — Multicore Systems (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+<Refs lang="fr" ids={['freertos-book', 'dk-rtos-series', 'idf-freertos', 'idf-smp', 'aws-intertask']} />

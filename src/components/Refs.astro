@@ -1,0 +1,61 @@
+---
+import { t, type Lang } from '@/i18n/ui';
+import { refsById, references, levelOrder, type Reference } from '@/data/references';
+
+interface Props {
+  lang: Lang;
+  /** explicit list of reference ids; or */
+  ids?: string[];
+  /** every reference of a module */
+  module?: string;
+  title?: string | false;
+}
+const { lang, ids, module, title } = Astro.props;
+const list: Reference[] = ids ? refsById(ids) : references.filter((r) => !module || r.modules.includes(module));
+const groups = levelOrder
+  .map((level) => ({ level, items: list.filter((r) => r.level === level) }))
+  .filter((g) => g.items.length);
+const typeIcon: Record<string, string> = {
+  article: '📄', doc: '📘', datasheet: '📑', video: '▶', book: '📚', tutorial: '🛠', appnote: '📐', code: '⌨',
+};
+---
+<section class="refs">
+  {title !== false && <h3 class="refs-title">{title ?? t(lang, 'refs.title')}</h3>}
+  <div class="levels">
+    {groups.map((g, i) => (
+      <div class="level">
+        <div class="level-head">
+          <span class="step">{i + 1}</span>
+          <span>{t(lang, `refs.levels.${g.level}` as any)}</span>
+        </div>
+        <ul>
+          {g.items.map((r) => (
+            <li>
+              <span class="ico" aria-hidden="true">{typeIcon[r.type]}</span>
+              <div>
+                <a href={r.url} target="_blank" rel="noopener">{r.title}</a>
+                <div class="meta">{r.publisher}</div>
+                <div class="note">{r.note[lang]}</div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+  </div>
+</section>
+<style>
+  .refs { margin: 2.5rem 0 1rem; }
+  .refs-title { margin-top: 0; }
+  .levels { display: grid; gap: 1rem; }
+  .level { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .9rem 1.1rem; }
+  .level-head { display: flex; align-items: center; gap: .55rem; font-weight: 700; font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); margin-bottom: .4rem; }
+  .step { width: 22px; height: 22px; border-radius: 50%; background: var(--primary); color: #fff; display: grid; place-items: center; font-size: .75rem; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; gap: .7rem; padding: .55rem 0; border-top: 1px dashed var(--line); }
+  li:first-child { border-top: 0; }
+  .ico { flex: 0 0 1.4rem; text-align: center; }
+  a { font-weight: 600; }
+  .meta { font-size: .8rem; color: var(--muted); }
+  .note { font-size: .9rem; color: var(--ink-2); }
+</style>

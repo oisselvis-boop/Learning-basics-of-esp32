@@ -1,0 +1,23 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import Quiz from '@/components/Quiz.astro';
+import { t, langs, type Lang } from '@/i18n/ui';
+import { modules, getModule } from '@/data/course';
+import { quizzes } from '@/data/quizzes';
+import { url } from '@/lib/paths';
+
+export function getStaticPaths() {
+  return langs.flatMap((lang) => modules.filter((m) => m.hasQuiz).map((m) => ({ params: { lang, module: m.slug } })));
+}
+const lang = Astro.params.lang as Lang;
+const mod = getModule(Astro.params.module!)!;
+const qs = quizzes[mod.slug];
+---
+<BaseLayout lang={lang} title={`${t(lang, 'quiz.title')} — ${mod.title[lang]}`} path={`modules/${mod.slug}/quiz/`} active="course">
+  <section class="narrow" style="padding: 2rem 0 1rem">
+    <a href={url(`${lang}/modules/${mod.slug}/`)}>← Module {mod.number}</a>
+    <h1>{t(lang, 'quiz.title')} · {mod.title[lang]}</h1>
+    <p style="color: var(--ink-2)">{t(lang, 'module.quiz.desc')} {t(lang, 'quiz.best')}: <strong data-quiz-best={mod.slug}>—</strong></p>
+  </section>
+  <section class="narrow"><Quiz lang={lang} id={mod.slug} questions={qs} /></section>
+</BaseLayout>

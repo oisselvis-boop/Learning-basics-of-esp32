@@ -1,0 +1,23 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import Refs from '@/components/Refs.astro';
+import { t, langs, type Lang } from '@/i18n/ui';
+import { modules } from '@/data/course';
+import { references } from '@/data/references';
+
+export function getStaticPaths() { return langs.map((lang) => ({ params: { lang } })); }
+const lang = Astro.params.lang as Lang;
+const mods = modules.filter((m) => references.some((r) => r.modules.includes(m.slug)));
+---
+<BaseLayout lang={lang} title={t(lang, 'resources.title')} path="resources/" active="resources">
+  <section class="container" style="padding: 2rem 0 0">
+    <h1>{t(lang, 'resources.title')}</h1>
+    <p style="max-width: 75ch; color: var(--ink-2)">{t(lang, 'resources.lead')}</p>
+    {mods.map((m) => (
+      <section>
+        <h2>Module {m.number} · {m.title[lang]}</h2>
+        <Refs lang={lang} module={m.slug} title={false} />
+      </section>
+    ))}
+  </section>
+</BaseLayout>

@@ -1,0 +1,117 @@
+---
+title: "Lab — build and validate the breathalyzer acquisition chain"
+module: m4
+order: 7
+duration: 120
+kind: lab
+summary: A three-part bench lab. Characterise the ESP32 ADC, build and verify the sized MQ-3 front-end, then log, plot, fit and calibrate. Ends with acceptance criteria and the deliverables for your report.
+objectives:
+  - Measure the real transfer curve of your ESP32's ADC
+  - Build the sized MQ-3 front-end and verify each node with a multimeter
+  - Log data to CSV and plot raw versus filtered signals
+  - Calibrate R0 and validate the threshold decision
+---
+import Callout from '@/components/Callout.astro';
+import Refs from '@/components/Refs.astro';
+
+<Callout type="info" title="What you need">
+ESP32 DevKit, MQ-3 module, potentiometer 10 kΩ, resistors 47 kΩ × 2 (or 10 kΩ × 2 if your module's RL ≈ 1 kΩ), ceramic capacitors 1 µF and 100 nF, multimeter, 5 V regulated supply (LM2596 set to 5.0 V), USB cable, a PC with Python 3 (numpy, matplotlib), hand sanitiser on a cotton swab in a closed bag.
+</Callout>
+
+## Part A — Characterise the ADC (30 min)
+
+1. Wire a 10 kΩ potentiometer between 3.3 V and GND, wiper to **GPIO 34**, 100 nF from GPIO 34 to GND.
+2. Flash this sketch:
+
+```cpp
+void setup() { Serial.begin(115200); analogSetPinAttenuation(34, ADC_11db); }
+void loop() {
+  uint32_t s = 0; for (int i = 0; i < 64; i++) s += analogReadMilliVolts(34);
+  Serial.printf("%lu\n", s / 64); delay(500);
+}
+```
+
+3. For 10 positions from 0 to 3.3 V, note the multimeter voltage and the printed value.
+4. Plot *error = ADC − multimeter* against the multimeter voltage.
+
+**Expected:** reading 0 below ≈ 150 mV, small error in the middle, growing error above ≈ 2.5 V, saturation near 3.1 V. Keep this plot: it justifies your divider choice in the report.
+
+## Part B — Build and verify the front-end (40 min)
+
+1. **Measure RL** on your module (power off). Decide the divider with the rule R1 + R2 ≥ 10 × RL (lesson 4.5).
+2. Power the module from the 5 V regulator — **not** from the ESP32's 3.3 V pin. Connect all grounds together.
+3. Wire AO → R1 → GPIO 34, R2 from GPIO 34 to GND, 1 µF from GPIO 34 to GND.
+4. Let the sensor warm up for at least 10 minutes (a new sensor needs a burn-in of many hours to be stable — start it the day before).
+5. Verify with the multimeter, and fill the table:
+
+| Node | Clean air (expected) | Clean air (measured) | Near sanitiser (measured) |
+| --- | --- | --- | --- |
+| Heater current | 150–180 mA | | — |
+| AO | low (≈ 0.1–1 V, depends on RL) | | |
+| GPIO 34 | AO / 2 | | |
+| Printed mV | ≈ GPIO 34 | | |
+
+<Callout type="warning" title="Safety">
+The heater gets hot. Never short AO to 5 V while connected to the ESP32 without the divider. Keep the sanitiser away from the hot sensor's flame arrestor for more than a few seconds — you only need vapour, not liquid.
+</Callout>
+
+## Part C — Log, plot, fit, calibrate (50 min)
+
+### 1. Log to CSV at 10 Hz
+
+```cpp
+const float DIVIDER = 2.0f;               // 47k/47k
+float ema = 0;
+void setup() { Serial.begin(115200); analogSetPinAttenuation(34, ADC_11db); Serial.println("t_ms,raw_mv,ema_mv"); }
+void loop() {
+  static uint32_t t0 = millis();
+  uint32_t s = 0; for (int i = 0; i < 16; i++) s += analogReadMilliVolts(34);
+  float mv = s / 16.0f;
+  ema = 0.3f * mv + 0.7f * ema;
+  Serial.printf("%lu,%.1f,%.1f\n", millis() - t0, mv, ema);
+  delay(100);
+}
+```
+
+Record 60 s of clean air, then bring the swab close for 5 s, remove it, and record the recovery. Copy the Serial Monitor output into `log.csv`.
+
+### 2. Plot
+
+```python
+import numpy as np, matplotlib.pyplot as plt
+d = np.genfromtxt("log.csv", delimiter=",", names=True)
+plt.plot(d["t_ms"]/1000, d["raw_mv"], alpha=.4, label="raw (16-sample mean)")
+plt.plot(d["t_ms"]/1000, d["ema_mv"], label="EMA α=0.3")
+plt.xlabel("time (s)"); plt.ylabel("mV at GPIO 34"); plt.legend(); plt.grid(); plt.show()
+```
+
+Look for: the noise level in clean air, the rise time (seconds), and the slow recovery (often a minute or more).
+
+### 3. Fit the curve and calibrate
+
+1. Fit A and B from the datasheet curve with the script of lesson 4.6.
+2. Compute the mean Rs (in RL units) over 30 s of clean air, then R0 = Rs_air / 60.
+3. Convert your logged sanitiser peak to mg/L. It should be clearly above 0.25 mg/L.
+
+## Acceptance criteria
+
+| Criterion | Target |
+| --- | --- |
+| Pin voltage, worst case (AO = 5 V) | ≤ 2.5 V |
+| Clean-air reading after warm-up | stable within ±5 % over 60 s |
+| Threshold region (≈ 1.25 V at the pin) | inside 150–2450 mV |
+| Sanitiser test | detected above threshold within 5 s |
+| Recovery | back below threshold within 2 min |
+| Repeatability | 5 tests, same decision every time |
+
+## Deliverables for your report
+
+- The ADC error plot (Part A) and your conclusion on the usable window.
+- The completed node table (Part B) with your RL and the divider you chose, justified by lesson 4.5's method.
+- The raw/EMA plot, A and B from your fit, your R0, and the acceptance table filled in.
+
+<Callout type="project" title="Next">
+You now own a validated acquisition chain. Module 7 turns the firmware around it into cooperating FreeRTOS tasks — the sensor task will run exactly this code every 100 ms.
+</Callout>
+
+<Refs lang="en" ids={['rnt-adc', 'dbe-adc', 'mq3-hanwei', 'esp-adc-blog']} />

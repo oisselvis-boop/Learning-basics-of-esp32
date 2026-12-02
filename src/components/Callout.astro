@@ -1,0 +1,24 @@
+---
+interface Props { type?: 'info' | 'tip' | 'warning' | 'project' | 'key'; title?: string; }
+const { type = 'info', title } = Astro.props;
+const icons = { info: 'ℹ', tip: '✦', warning: '⚠', project: '◆', key: '★' } as const;
+---
+<aside class:list={['callout', type]}>
+  <div class="icon" aria-hidden="true">{icons[type]}</div>
+  <div class="body">
+    {title && <p class="title">{title}</p>}
+    <slot />
+  </div>
+</aside>
+<style>
+  .callout { display: flex; gap: .9rem; padding: 1rem 1.15rem; border-radius: 12px; margin: 1.5rem 0; border: 1px solid; }
+  .callout .icon { flex: 0 0 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-weight: 700; color: #fff; font-size: .95rem; }
+  .callout .title { font-weight: 700; margin: 0 0 .3rem; }
+  .callout .body :global(p:last-child), .callout .body :global(ul:last-child) { margin-bottom: 0; }
+  .callout .body { min-width: 0; }
+  .info { background: var(--primary-soft); border-color: #cbd8fa; } .info .icon { background: var(--primary); }
+  .tip { background: var(--success-soft); border-color: #bfe6d5; } .tip .icon { background: var(--success); }
+  .warning { background: var(--warning-soft); border-color: #f2d6a6; } .warning .icon { background: var(--warning); }
+  .project { background: var(--project-soft); border-color: #d9cbf7; } .project .icon { background: var(--project); }
+  .key { background: #fff; border-color: var(--line); box-shadow: var(--shadow); } .key .icon { background: #18202f; }
+</style>

@@ -1,0 +1,11 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { url } from '@/lib/paths';
+---
+<BaseLayout lang="en" title="Page not found">
+  <section class="narrow" style="padding:5rem 0;text-align:center">
+    <h1>404 — Page not found</h1>
+    <p>This page does not exist (yet). / Cette page n’existe pas (encore).</p>
+    <p><a class="btn btn-primary" href={url('en/')}>English home</a> &nbsp; <a class="btn btn-ghost" href={url('fr/')}>Accueil français</a></p>
+  </section>
+</BaseLayout>

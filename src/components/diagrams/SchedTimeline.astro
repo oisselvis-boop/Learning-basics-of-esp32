@@ -1,0 +1,32 @@
+---
+import type { Lang } from '@/i18n/ui';
+interface Props { lang: Lang; }
+const { lang } = Astro.props;
+const L = {
+  en: { hi: 'Motor (prio 4)', mid: 'Sensor (prio 3)', lo: 'Web (prio 1)', idle: 'Idle (prio 0)', isr: 'ISR', t: 'time (ms) →', p1: 'motor wakes every 20 ms and preempts', p2: 'button ISR → queue → task' },
+  fr: { hi: 'Moteur (prio 4)', mid: 'Capteur (prio 3)', lo: 'Web (prio 1)', idle: 'Idle (prio 0)', isr: 'ISR', t: 'temps (ms) →', p1: 'le moteur se réveille toutes les 20 ms et préempte', p2: 'ISR bouton → file → tâche' },
+}[lang];
+const X = (ms: number) => 140 + ms * 6.2;
+const rows = { isr: 30, hi: 70, mid: 110, lo: 150, idle: 190 } as const;
+const seg: [keyof typeof rows, number, number, string][] = [
+  ['hi', 0, 2, '#12805c'], ['mid', 2, 6, '#2453d6'], ['lo', 6, 20, '#6b3fd4'], ['hi', 20, 22, '#12805c'], ['lo', 22, 34, '#6b3fd4'],
+  ['isr', 34, 35, '#b42332'], ['mid', 35, 38, '#2453d6'], ['lo', 38, 40, '#6b3fd4'], ['hi', 40, 42, '#12805c'], ['lo', 42, 50, '#6b3fd4'], ['idle', 50, 60, '#c9d1de'],
+  ['hi', 60, 62, '#12805c'], ['mid', 62, 66, '#2453d6'], ['idle', 66, 80, '#c9d1de'], ['hi', 80, 82, '#12805c'], ['idle', 82, 100, '#c9d1de'],
+];
+---
+<svg viewBox="0 0 800 260" role="img" aria-label="Preemptive scheduling timeline" font-family="Inter, system-ui, sans-serif" font-size="11.5">
+  {Object.entries(rows).map(([k, y]) => (
+    <g>
+      <text x="10" y={y + 4} fill="#18202f" font-weight="600">{(L as any)[k]}</text>
+      <line x1={X(0)} y1={y} x2={X(100)} y2={y} stroke="#e2e7ef" />
+    </g>
+  ))}
+  {seg.map(([r, a, b, c]) => <rect x={X(a)} y={rows[r] - 9} width={Math.max(X(b) - X(a), 3)} height="18" rx="3" fill={c} />)}
+  {[0, 20, 40, 60, 80, 100].map((ms) => (
+    <g><line x1={X(ms)} y1="210" x2={X(ms)} y2="216" stroke="#5d6778" /><text x={X(ms)} y="230" text-anchor="middle" fill="#5d6778">{ms}</text>
+      <line x1={X(ms)} y1="20" x2={X(ms)} y2="200" stroke="#12805c" stroke-dasharray="2 4" opacity=".35" /></g>
+  ))}
+  <text x={X(100)} y="250" text-anchor="end" fill="#5d6778">{L.t}</text>
+  <text x={X(0)} y="250" fill="#12805c">┊ {L.p1}</text>
+  <text x={X(35) + 6} y="22" fill="#b42332">← {L.p2}</text>
+</svg>

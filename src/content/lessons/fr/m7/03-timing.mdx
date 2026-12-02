@@ -1,0 +1,100 @@
+---
+title: Le temps — délais, tâches périodiques et minuteurs logiciels
+module: m7
+order: 3
+duration: 30
+summary: La différence entre « dormir 100 ms » et « s’exécuter toutes les 100 ms », le tick et sa résolution, les minuteurs logiciels pour les actions différées et périodiques, et quand recourir plutôt à un minuteur matériel.
+objectives:
+  - Choisir entre vTaskDelay() et vTaskDelayUntil() selon le besoin
+  - Convertir des millisecondes en ticks et raisonner sur la résolution et la gigue
+  - Utiliser les minuteurs logiciels de FreeRTOS pour des délais et des actions périodiques
+  - Savoir quand un minuteur logiciel n’est pas assez précis
+---
+import Callout from '@/components/Callout.astro';
+import Video from '@/components/Video.astro';
+import Refs from '@/components/Refs.astro';
+
+## Le temps dans FreeRTOS : le tick
+
+Le noyau compte le temps en **ticks**, cadencés par une interruption périodique. Avec le core Arduino-ESP32, un tick vaut 1 ms. Convertissez toujours avec `pdMS_TO_TICKS(ms)` plutôt que de supposer la durée du tick : votre code survivra à un changement de configuration. Un délai de N ticks signifie en réalité « entre N−1 et N ticks », car le délai peut commencer juste avant un tick.
+
+## Délai relatif ou réveil périodique
+
+```cpp
+// A — délai relatif : la période dérive
+for (;;) {
+  work();                                   // dure de 5 à 30 ms
+  vTaskDelay(pdMS_TO_TICKS(100));           // période = 100 ms + durée de work()
+}
+
+// B — réveil absolu : pas de dérive
+TickType_t lastWake = xTaskGetTickCount();
+for (;;) {
+  work();
+  vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(100));   // réveil à t0+100, t0+200, ...
+}
+```
+
+| | `vTaskDelay()` | `vTaskDelayUntil()` |
+| --- | --- | --- |
+| Sens | dormir *au moins* cette durée à partir de maintenant | se réveiller au prochain multiple de la période |
+| Période | période + durée du travail (dérive) | fixe (seulement de la gigue) |
+| Usage | « attendre un peu », temporisation, scrutation | échantillonnage, boucles de commande, tout ce qui est périodique |
+
+<Callout type="key" title="Règle">
+**Échantillonnage et commande sont toujours périodiques → `vTaskDelayUntil()`.** Une période d’échantillonnage qui dérive fausse les filtres, les intégrateurs et toute vitesse calculée à partir des échantillons. (Les versions récentes de FreeRTOS offrent aussi `xTaskDelayUntil()`, qui indique si un délai a réellement eu lieu — utile pour détecter les dépassements.)
+</Callout>
+
+## Les minuteurs logiciels
+
+On a parfois besoin de « faire X dans 60 secondes » ou « faire Y chaque seconde » sans consacrer une tâche entière (et sa pile) à cela. Les **minuteurs logiciels** exécutent une fonction de rappel dans une tâche du noyau, la *tâche de service des minuteurs* (ou tâche démon).
+
+```cpp
+TimerHandle_t tLockout;
+
+void onLockoutEnd(TimerHandle_t t) {
+  // s'exécute dans la tâche de service des minuteurs : COURT et JAMAIS bloquant
+  Event ev = { EV_LOCKOUT_END, 0 };
+  xQueueSend(qEvents, &ev, 0);           // confie le travail à la tâche de décision
+}
+
+void setup() {
+  tLockout = xTimerCreate("lockout", pdMS_TO_TICKS(60000), pdFALSE /* unique */, NULL, onLockoutEnd);
+}
+
+// quand un test est positif :
+xTimerStart(tLockout, 0);                // (re)lance le blocage de 60 s
+```
+
+Règles pour les fonctions de rappel :
+
+- Elles partagent **une seule** tâche : un rappel lent retarde tous les autres minuteurs.
+- **Ne bloquez jamais** dans un rappel (pas de `vTaskDelay`, pas d’attente sur une file pleine).
+- Préférez envoyer un événement à la tâche qui possède l’état, plutôt que de modifier directement un état partagé.
+
+<Callout type="info" title="Deux façons de gérer les délais">
+Le code de l’étude de cas vérifie les délais dans la tâche de décision (`checkTimers()` compare des ticks écoulés). Les minuteurs logiciels sont l’alternative. Les deux sont corrects : la première garde tous les changements d’état dans une seule tâche, la seconde évite la scrutation. Convertissez l’une en l’autre en exercice.
+</Callout>
+
+## Quand les ticks ne suffisent pas
+
+Un tick de 1 ms ne peut pas chronométrer une impulsion de 50 µs. Pour une précision à la microseconde, utilisez :
+
+- les **périphériques matériels** qui génèrent ou mesurent eux-mêmes le temps (LEDC/MCPWM pour la PWM, RMT pour les trains d’impulsions, PCNT pour le comptage) ;
+- l’API **`esp_timer`** haute résolution d’ESP-IDF (rappels à la microseconde) ;
+- une **interruption de timer matériel** pour une action courte et déterministe.
+
+Le RTOS ne gère alors que les décisions *lentes* autour de ces périphériques précis.
+
+<Video lang="fr" id="b1f1Iex0Tso" title="Introduction to RTOS Part 8 — Software Timer (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+<Callout type="project" title="Dans notre projet">
+Les tâches moteur (20 ms), alarme (50 ms) et capteur (100 ms) utilisent toutes `vTaskDelayUntil()`. Le souffle de 5 s, le blocage de 60 s et l’autorisation de 10 min sont des délais gérés par la tâche de décision. La PWM elle-même est générée par le matériel (LEDC) : son minutage ne dépend pas du tick.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Votre tâche capteur de 100 ms effectue 12 ms de travail. Avec `vTaskDelay(100)`, quelle est la vraie fréquence d’échantillonnage ?
+- Pourquoi un rappel de minuteur ne doit-il jamais attendre sur une file pleine ?
+
+<Refs lang="fr" ids={['freertos-book', 'dk-rtos-series', 'hymel-code', 'idf-freertos']} />

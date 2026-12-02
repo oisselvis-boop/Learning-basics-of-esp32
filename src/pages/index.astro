@@ -1,0 +1,19 @@
+---
+import { url } from '@/lib/paths';
+const en = url('en/');
+const fr = url('fr/');
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>ESP32 & Embedded Systems Academy</title>
+    <meta http-equiv="refresh" content={`0; url=${en}`} />
+    <link rel="canonical" href={en} />
+    <script is:inline define:vars={{ en, fr }}>
+      var l = (navigator.language || 'en').toLowerCase();
+      location.replace(l.startsWith('fr') ? fr : en);
+    </script>
+  </head>
+  <body><a href={en}>English</a> · <a href={fr}>Français</a></body>
+</html>

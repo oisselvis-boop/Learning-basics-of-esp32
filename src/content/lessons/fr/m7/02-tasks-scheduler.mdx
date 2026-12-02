@@ -1,0 +1,119 @@
+---
+title: Les tâches et l’ordonnanceur
+module: m7
+order: 2
+duration: 40
+summary: Ce qu’est une tâche, les quatre états qu’elle traverse, comment l’ordonnanceur préemptif à priorités fixes décide qui s’exécute — et comment tout cela fonctionne sur l’ESP32 double cœur, où les piles se comptent en octets et où l’on peut épingler une tâche sur un cœur.
+objectives:
+  - Décrire une tâche (fonction, pile, priorité, état) et ses quatre états
+  - Prédire quelle tâche s’exécute grâce aux règles préemptives à priorités fixes
+  - Créer et épingler des tâches avec xTaskCreatePinnedToCore() et dimensionner leurs piles
+  - Attribuer les priorités avec une règle rationnelle plutôt qu’au jugé
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import Video from '@/components/Video.astro';
+import TaskStates from '@/components/diagrams/TaskStates.astro';
+import SchedTimeline from '@/components/diagrams/SchedTimeline.astro';
+import Refs from '@/components/Refs.astro';
+
+## Ce qu’est une tâche
+
+Une **tâche** est une fonction C qui ne se termine jamais, plus tout ce dont le noyau a besoin pour l’exécuter comme si elle possédait le processeur :
+
+- sa **propre pile** (variables locales, adresses de retour, registres sauvegardés quand elle est interrompue) ;
+- une **priorité** — un nombre ; plus il est grand, plus la tâche est urgente ;
+- un **état** — en cours, prête, en attente ou suspendue ;
+- un **bloc de contrôle** (TCB) qui permet au noyau de la suivre.
+
+```cpp
+void taskBlink(void* param) {          // une tâche : une boucle infinie
+  pinMode(2, OUTPUT);
+  for (;;) {
+    digitalWrite(2, !digitalRead(2));
+    vTaskDelay(pdMS_TO_TICKS(500));    // BLOQUÉE 500 ms -> les autres tâches tournent
+  }
+  // jamais atteint ; une tâche qui se termine doit appeler vTaskDelete(NULL)
+}
+```
+
+## Les quatre états
+
+<Diagram caption="Les états d’une tâche et les événements qui la font passer de l’un à l’autre. Une tâche bloquée ne consomme aucun temps processeur.">
+  <TaskStates lang="fr" />
+</Diagram>
+
+L’idée la plus importante : **une tâche bloquée ne coûte rien**. `vTaskDelay()`, l’attente sur une file, un sémaphore ou une notification placent la tâche dans l’état Bloquée jusqu’à ce que quelque chose arrive. Un code RTOS bien écrit passe l’essentiel de son temps bloqué.
+
+## Les règles d’ordonnancement (FreeRTOS)
+
+1. **Priorités fixes, préemptif.** Sur chaque cœur, l’ordonnanceur exécute toujours la tâche *prête* la plus prioritaire. Quand une tâche plus prioritaire devient prête (fin de délai, arrivée d’un message), elle **préempte** immédiatement la tâche en cours.
+2. **Partage du temps entre égales.** Les tâches de même priorité se partagent le processeur à tour de rôle, en changeant à chaque interruption de tick (1 ms avec le core Arduino-ESP32).
+3. **Tâche idle.** Quand rien d’autre n’est prêt, la tâche idle (priorité 0) s’exécute ; elle fait aussi du ménage, comme libérer la mémoire des tâches supprimées.
+
+<Diagram caption="Un ordonnancement préemptif pour trois de nos tâches. La tâche moteur (priorité 4) se réveille toutes les 20 ms et prend immédiatement le processeur ; une interruption bouton passe au-dessus de toutes les tâches et transmet le travail à une tâche par une file.">
+  <SchedTimeline lang="fr" />
+</Diagram>
+
+<Callout type="warning" title="La famine">
+La règle 1 a un revers : une tâche prioritaire qui ne se bloque jamais **affame** toutes les tâches moins prioritaires — y compris la tâche idle, ce qui déclenche le chien de garde. Toute tâche doit se bloquer régulièrement.
+</Callout>
+
+## Les particularités de l’ESP32
+
+L’ESP32 a deux cœurs. Le FreeRTOS d’Espressif est une variante multiprocesseur symétrique (SMP) de FreeRTOS standard ; trois choses à retenir :
+
+- Le **cœur 0** (« PRO_CPU ») exécute le Wi-Fi, le Bluetooth et les tâches système ; le **cœur 1** (« APP_CPU ») exécute `loopTask`. Gardez les tâches applicatives critiques sur le cœur 1, loin de l’activité radio.
+- Créez les tâches avec `xTaskCreatePinnedToCore()` ; son dernier argument est le cœur (0, 1, ou `tskNO_AFFINITY`).
+- **La taille de pile est donnée en octets**, alors que FreeRTOS standard la compte en mots. Les exemples écrits pour d’autres puces doivent être convertis.
+
+```cpp
+TaskHandle_t hBlink;
+
+void setup() {
+  xTaskCreatePinnedToCore(
+    taskBlink,   // fonction
+    "blink",     // nom, pour le débogage
+    2048,        // pile en OCTETS sur ESP32
+    NULL,        // paramètre passé à la fonction
+    1,           // priorité (plus grand = plus urgent)
+    &hBlink,     // handle, pour piloter ou inspecter la tâche
+    1);          // cœur 1
+}
+
+void loop() { vTaskDelete(NULL); }   // facultatif : libère loopTask si tout vit dans des tâches
+```
+
+### Dimensionner une pile
+
+Commencez large (2–4 Ko pour une tâche simple, 6–8 Ko pour tout ce qui construit des chaînes, utilise `printf` ou le réseau), puis **mesurez** : `uxTaskGetStackHighWaterMark(handle)` renvoie le minimum de pile libre que la tâche ait jamais eu. Gardez au moins 20 % de marge et réduisez le reste. Un débordement de pile corrompt la mémoire et provoque des plantages aléatoires (leçon 7.6).
+
+## Choisir les priorités de façon rationnelle
+
+Ne numérotez pas les tâches « au feeling ». Utilisez ces règles :
+
+1. **Règle « rate-monotonic »** : plus la période d’une tâche est courte (ou son échéance serrée), plus sa priorité est haute.
+2. **Priorité à la sécurité** : une tâche dont le retard est dangereux monte.
+3. **Le travail « au mieux »** (serveur web, journalisation) va tout en bas.
+
+| Tâche | Période / échéance | Sécurité | Priorité |
+| --- | --- | --- | --- |
+| Rampe et freinage moteur | 20 ms | oui | 4 |
+| Échantillonnage capteur | 100 ms | indirecte | 3 |
+| Décision (machine à états) | sur événement, réaction en ~100 ms | oui | 2 |
+| LED / buzzer d’alarme | 50 ms, gigue cosmétique acceptable | non | 2 |
+| Serveur web | au mieux | non | 1 |
+
+<Video lang="fr" id="JIr7Xm_riRs" title="Introduction to RTOS Part 2 — Getting Started with FreeRTOS (en anglais)" publisher="DigiKey · Shawn Hymel" />
+<Video lang="fr" id="95yUbClyf3E" title="Introduction to RTOS Part 3 — Task Scheduling (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+<Callout type="project" title="Dans notre projet">
+Cinq tâches, priorités 4-3-2-2-1, toutes sur le cœur 1 sauf le serveur web, sur le cœur 0 à côté de la pile Wi-Fi. Le tableau complet et le code sont dans la leçon 7.7.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Deux tâches de priorité 2 ne se bloquent jamais. Qu’arrive-t-il à une tâche de priorité 1 ? Et à une de priorité 3 ?
+- Un exemple FreeRTOS standard utilise une profondeur de pile de 1024. Combien d’octets cela fait-il sur un microcontrôleur 32 bits, et que passez-vous sur l’ESP32 ?
+
+<Refs lang="fr" ids={['dk-rtos-series', 'freertos-book', 'idf-smp', 'idf-freertos', 'hymel-code']} />

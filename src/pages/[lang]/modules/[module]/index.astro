@@ -1,0 +1,102 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import Refs from '@/components/Refs.astro';
+import { t, langs, type Lang } from '@/i18n/ui';
+import { modules, getModule } from '@/data/course';
+import { quizzes } from '@/data/quizzes';
+import { getLessons, progressId, lessonUrl, url, parseLessonId } from '@/lib/paths';
+
+export function getStaticPaths() {
+  return langs.flatMap((lang) =>
+    modules.filter((m) => m.status === 'available').map((m) => ({ params: { lang, module: m.slug } })),
+  );
+}
+const lang = Astro.params.lang as Lang;
+const mod = getModule(Astro.params.module!)!;
+const lessons = await getLessons(lang, mod.slug);
+const ids = lessons.map(progressId).join(',');
+const mins = lessons.reduce((s, l) => s + l.data.duration, 0);
+const nQ = quizzes[mod.slug]?.length ?? 0;
+---
+<BaseLayout lang={lang} title={mod.title[lang]} description={mod.description[lang]} path={`modules/${mod.slug}/`} active="course">
+  <section class="mod-hero">
+    <div class="container">
+      <a class="back" href={url(`${lang}/#syllabus`)}>← {t(lang, 'module.back')}</a>
+      <div class="kicker">Module {mod.number} · {lessons.length} {t(lang, 'module.lessons')} · {mins} {t(lang, 'module.minutes')}</div>
+      <h1>{mod.title[lang]}</h1>
+      <p class="lead">{mod.description[lang]}</p>
+      <div class="mod-progress" data-progress-ids={ids} data-progress-quiz={mod.hasQuiz ? mod.slug : undefined}>
+        <div class="progress-label"><span>{t(lang, 'module.progress')}</span><span data-progress-pct>0 %</span></div>
+        <div class="progress"><span></span></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="container layout">
+    <div>
+      <h2>{t(lang, 'module.content')}</h2>
+      <ol class="lessons">
+        {lessons.map((l, i) => (
+          <li class="lesson card" data-lesson-check={progressId(l)}>
+            <span class="check" aria-hidden="true"></span>
+            <div class="info">
+              <div class="top">
+                <span class="idx">{mod.number}.{i + 1}</span>
+                <span class:list={['badge', l.data.kind === 'lab' ? 'badge-lab' : l.data.kind === 'case-study' ? 'badge-case' : 'badge-blue']}>
+                  {t(lang, `lesson.kind.${l.data.kind}` as any)}
+                </span>
+                <span class="dur">{l.data.duration} {t(lang, 'module.minutes')}</span>
+              </div>
+              <a class="title" href={lessonUrl(lang, l)}>{l.data.title}</a>
+              <p>{l.data.summary}</p>
+            </div>
+          </li>
+        ))}
+        {mod.hasQuiz && (
+          <li class="lesson card quizcard">
+            <span class="qicon" aria-hidden="true">?</span>
+            <div class="info">
+              <div class="top"><span class="badge badge-ok">{t(lang, 'module.quiz')}</span><span class="dur">{nQ} questions · {t(lang, 'quiz.best')}: <strong data-quiz-best={mod.slug}>—</strong></span></div>
+              <a class="title" href={url(`${lang}/modules/${mod.slug}/quiz/`)}>{t(lang, 'module.quiz')}</a>
+              <p>{t(lang, 'module.quiz.desc')}</p>
+            </div>
+          </li>
+        )}
+      </ol>
+    </div>
+    <aside>
+      <div class="card side">
+        <h3>{t(lang, 'module.objectives')}</h3>
+        <ul>{mod.objectives[lang].map((o) => <li>{o}</li>)}</ul>
+        {lessons[0] && <a class="btn btn-primary full" href={lessonUrl(lang, lessons[0])}>{t(lang, 'module.start')} →</a>}
+      </div>
+    </aside>
+  </div>
+  <div class="container"><Refs lang={lang} module={mod.slug} /></div>
+</BaseLayout>
+
+<style>
+  .mod-hero { background: #fff; border-bottom: 1px solid var(--line); padding: 2rem 0 2.2rem; }
+  .back { font-size: .9rem; }
+  .kicker { margin-top: 1rem; color: var(--muted); font-weight: 600; font-size: .85rem; text-transform: uppercase; letter-spacing: .05em; }
+  .lead { color: var(--ink-2); max-width: 75ch; font-size: 1.07rem; }
+  .mod-progress { max-width: 460px; margin-top: 1rem; }
+  .layout { display: grid; grid-template-columns: 1fr 340px; gap: 2rem; align-items: start; }
+  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+  .lessons { list-style: none; padding: 0; display: grid; gap: .8rem; }
+  .lesson { display: flex; gap: 1rem; padding: 1rem 1.2rem; box-shadow: none; }
+  .lesson:hover { border-color: #b9c6e6; }
+  .check { flex: 0 0 26px; height: 26px; border-radius: 50%; border: 2px solid #c9d1de; margin-top: .15rem; display: grid; place-items: center; }
+  :global(.lesson.done) .check { background: var(--success); border-color: var(--success); }
+  :global(.lesson.done) .check::after { content: '✓'; color: #fff; font-weight: 800; font-size: .85rem; }
+  .qicon { flex: 0 0 26px; height: 26px; border-radius: 50%; background: var(--success-soft); color: var(--success); font-weight: 800; display: grid; place-items: center; }
+  .top { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+  .idx { font-weight: 700; color: var(--muted); font-size: .85rem; }
+  .dur { font-size: .82rem; color: var(--muted); }
+  .title { display: block; font-weight: 700; font-size: 1.08rem; margin: .25rem 0; color: var(--ink); }
+  .info p { margin: 0; color: var(--ink-2); font-size: .95rem; }
+  .side { padding: 1.2rem 1.3rem; position: sticky; top: calc(var(--header-h) + 1rem); margin-top: 2.2rem; }
+  .side h3 { margin-top: 0; }
+  .side ul { padding-left: 1.1rem; font-size: .95rem; }
+  .full { width: 100%; justify-content: center; }
+</style>

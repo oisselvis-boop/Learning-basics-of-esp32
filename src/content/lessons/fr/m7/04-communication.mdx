@@ -1,0 +1,154 @@
+---
+title: Primitives de communication et de synchronisation
+module: m7
+order: 4
+duration: 50
+summary: Pourquoi les variables partagées cassent, puis la boîte à outils de FreeRTOS — files, sémaphores binaires et à compteur, mutex avec héritage de priorité, notifications de tâche et groupes d’événements — avec un tableau de décision pour choisir la bonne à chaque fois.
+objectives:
+  - Expliquer une condition de course et pourquoi une variable partagée ne suffit pas
+  - Transmettre des données entre tâches avec des files, par copie, avec délais
+  - Utiliser les sémaphores pour signaler et les mutex pour l’exclusion mutuelle
+  - Expliquer l’inversion de priorité et comment l’héritage de priorité la borne
+  - Utiliser notifications de tâche et groupes d’événements là où ils conviennent le mieux
+  - Choisir la bonne primitive grâce à un tableau de décision
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import Video from '@/components/Video.astro';
+import PriorityInversion from '@/components/diagrams/PriorityInversion.astro';
+import Refs from '@/components/Refs.astro';
+
+## Le problème : variables partagées et conditions de course
+
+`counter++` ressemble à une seule opération, mais le processeur en fait trois : *lire* la valeur, *ajouter* un, *écrire* le résultat. Si une tâche est préemptée entre la lecture et l’écriture, et qu’une autre tâche incrémente la même variable entre-temps, un incrément est perdu. C’est une **condition de course** : le résultat dépend du moment exact de la préemption. Elle peut se produire une fois par jour et jamais au labo.
+
+```cpp
+volatile uint32_t counter = 0;          // partagé par deux tâches : BOGUÉ
+void taskA(void*) { for (;;) { for (int i = 0; i < 1000000; i++) counter++; vTaskDelete(NULL); } }
+void taskB(void*) { for (;;) { for (int i = 0; i < 1000000; i++) counter++; vTaskDelete(NULL); } }
+// attendu 2 000 000 — vous obtiendrez souvent moins (et sur deux cœurs, beaucoup moins)
+```
+
+`volatile` ne règle rien : il empêche seulement le compilateur de garder la valeur en cache, il ne rend pas la lecture-modification-écriture atomique. Les primitives de FreeRTOS ci-dessous existent pour rendre le partage sûr.
+
+## Les files — transmettre des données, par copie
+
+Une **file** (queue) est un FIFO d’éléments de taille fixe. L’envoi **copie** l’élément dans la file ; la réception le recopie dehors. L’émetteur et le récepteur ne touchent jamais la même mémoire : aucun verrou n’est nécessaire. Les deux opérations peuvent **se bloquer avec un délai** : un récepteur dort jusqu’à l’arrivée de données ; un émetteur dort tant que la file est pleine.
+
+```cpp
+struct Event { EventType type; float value; };
+QueueHandle_t q = xQueueCreate(20, sizeof(Event));     // 20 éléments
+
+// producteur
+Event ev = { EV_MEASURE, 1.23f };
+if (xQueueSend(q, &ev, pdMS_TO_TICKS(10)) != pdTRUE) { /* pleine : décider quoi faire */ }
+
+// consommateur
+Event in;
+if (xQueueReceive(q, &in, portMAX_DELAY) == pdTRUE) { handle(in); }   // dort jusqu'aux données
+```
+
+Les files sont le principal mécanisme de communication entre tâches de FreeRTOS, et elles fonctionnent aussi depuis les interruptions (`xQueueSendFromISR`, leçon 7.5).
+
+<Video lang="fr" id="pHJ3lxOoWeI" title="Introduction to RTOS Part 5 — Queue (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+## Les sémaphores — signaler qu’une chose s’est produite
+
+Un **sémaphore binaire** est un jeton : un côté le *donne* (« les données sont prêtes », « le bouton a été pressé »), l’autre le *prend*, en se bloquant jusqu’à ce qu’il soit disponible. Un **sémaphore à compteur** contient plusieurs jetons — utile pour compter des événements ou gérer N ressources identiques (par exemple 3 tampons libres).
+
+```cpp
+SemaphoreHandle_t semReady = xSemaphoreCreateBinary();
+// signaleur
+xSemaphoreGive(semReady);
+// attente
+if (xSemaphoreTake(semReady, pdMS_TO_TICKS(1000)) == pdTRUE) { /* l'événement a eu lieu */ }
+```
+
+<Video lang="fr" id="5JcMtbA9QEE" title="Introduction to RTOS Part 7 — Semaphore (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+## Les mutex — protéger une ressource partagée
+
+Un **mutex** (exclusion mutuelle) protège une ressource qui ne doit être utilisée que par une tâche à la fois : un bus I²C, le port série, une structure partagée. La tâche qui le *prend* doit être celle qui le *rend*.
+
+```cpp
+SemaphoreHandle_t mtx = xSemaphoreCreateMutex();
+
+if (xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+  copy = shared;            // section critique COURTE
+  xSemaphoreGive(mtx);
+}
+```
+
+### L’inversion de priorité — et pourquoi un mutex n’est pas un simple sémaphore binaire
+
+Imaginez trois tâches, Haute, Moyenne et Basse. Basse prend un verrou ; Haute se réveille et se bloque sur ce verrou ; puis Moyenne (qui n’a pas besoin du verrou) préempte Basse. Haute attend désormais Moyenne — aussi longtemps que Moyenne s’exécute. Les priorités sont de fait inversées.
+
+<Diagram caption="Inversion de priorité avec un simple sémaphore binaire : la tâche moyenne retarde la tâche haute pendant une durée non bornée.">
+  <PriorityInversion lang="fr" />
+</Diagram>
+
+Un **mutex FreeRTOS applique l’héritage de priorité** : tant que Basse détient un mutex attendu par Haute, Basse s’exécute temporairement à la priorité de Haute, et Moyenne ne peut plus la préempter. Basse termine sa courte section critique, rend le mutex, retrouve sa priorité, et Haute s’exécute.
+
+<Diagram caption="Avec un mutex, l’héritage de priorité borne l’attente de Haute à la section critique de Basse.">
+  <PriorityInversion lang="fr" inherit={true} />
+</Diagram>
+
+Règles des mutex : jamais dans une ISR ; sections critiques courtes ; toujours prendre avec un délai ; si plusieurs mutex sont nécessaires, toujours les prendre **dans le même ordre** (leçon 7.6).
+
+<Video lang="fr" id="I55auRpbiTs" title="Introduction to RTOS Part 6 — Mutex (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+## Les notifications de tâche — l’option légère
+
+Chaque tâche possède des valeurs de **notification** intégrées. Une autre tâche ou une ISR peut la notifier directement — aucun objet séparé à créer. FreeRTOS présente les notifications comme une alternative plus rapide et plus légère aux sémaphores binaires et à compteur et, dans certains cas, aux files. La limite : il n’y a **qu’un seul destinataire** (la tâche notifiée).
+
+```cpp
+// émetteur : « bip pendant 150 ms »
+xTaskNotify(hAlarm, 150, eSetValueWithOverwrite);
+
+// destinataire (tâche alarme), vérification non bloquante
+uint32_t ms;
+if (xTaskNotifyWait(0, 0xFFFFFFFF, &ms, 0) == pdTRUE) beepUntil = millis() + ms;
+```
+
+## Les groupes d’événements — plusieurs conditions à la fois
+
+Un **groupe d’événements** est un ensemble de bits. Des tâches mettent ou effacent des bits ; d’autres les lisent ou **attendent une combinaison** (un bit quelconque, ou tous). Idéal pour diffuser un *état* dont plusieurs tâches ont besoin.
+
+```cpp
+#define BIT_AUTHORISED (1 << 0)
+#define BIT_MOTOR_ON   (1 << 2)
+EventGroupHandle_t eg = xEventGroupCreate();
+
+xEventGroupSetBits(eg, BIT_AUTHORISED);                 // tâche de décision
+EventBits_t b = xEventGroupGetBits(eg);                 // tâche moteur, toutes les 20 ms
+bool run = (b & BIT_AUTHORISED) && (b & BIT_MOTOR_ON);
+// ou se bloquer jusqu'à ce que LES DEUX bits soient mis :
+xEventGroupWaitBits(eg, BIT_AUTHORISED | BIT_MOTOR_ON, pdFALSE, pdTRUE, portMAX_DELAY);
+```
+
+## Quelle primitive ? Un tableau de décision
+
+| Vous devez… | Utilisez | Pourquoi |
+| --- | --- | --- |
+| Envoyer des **données** de producteurs vers un consommateur | **File** | copie les données, absorbe les rafales, délais de blocage |
+| Dire « **c’est arrivé** » à une tâche précise, vite | **Notification de tâche** | aucun objet, le plus léger et le plus rapide |
+| Signaler un événement à la tâche qui attend | **Sémaphore binaire** | donneur et preneur découplés |
+| Compter des événements / gérer N ressources identiques | **Sémaphore à compteur** | contient N jetons |
+| Protéger une **ressource partagée** | **Mutex** | propriétaire + héritage de priorité |
+| Publier un **état** lu par plusieurs tâches, ou attendre une combinaison | **Groupe d’événements** | bits, attente de l’un / de tous |
+| Faire circuler des octets (façon UART) d’un écrivain vers un lecteur | **Stream / message buffer** | flux d’octets efficaces |
+| Partager une valeur 32 bits avec un seul écrivain | `std::atomic` | sans verrou sur des données 32 bits alignées |
+
+<Callout type="project" title="Dans notre projet">
+Toutes les entrées (mesures, boutons, commandes web) → **une seule file** vers la tâche de décision. La tâche de décision publie l’état sous forme de **bits d’un groupe d’événements** pour les tâches moteur et alarme, et d’un **instantané protégé par un mutex** pour la tâche web. Les demandes « bip N ms » passent par des **notifications de tâche**. La vitesse du moteur est un `std::atomic<int>` à écrivain unique.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Pourquoi `volatile` n’empêche-t-il pas la perte d’incréments ?
+- Vos tâches capteur et web écrivent toutes deux avec `Serial.printf()`. La sortie est mélangée. Quelle primitive corrige cela ?
+- Une tâche doit réagir quand « Wi-Fi connecté » *et* « heure synchronisée » sont vrais tous les deux. Quelle primitive ?
+
+<Video lang="fr" id="C2xKhxROmhA" title="Introduction to RTOS Part 11 — Priority Inversion (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+<Refs lang="fr" ids={['aws-intertask', 'freertos-book', 'freertos-book-gh', 'wisc-queues', 'dk-rtos-series', 'hymel-code']} />

@@ -1,0 +1,209 @@
+---
+title: Dimensionner un étage d’entrée capteur — une méthode en 9 étapes et quatre exemples
+module: m4
+order: 5
+duration: 60
+summary: Une méthode reproductible pour dimensionner n’importe quelle interface de capteur analogique, appliquée d’abord à trois cas généraux (thermistance CTN, transmetteur 4–20 mA, capteur de courant à effet Hall), puis en détail au MQ-3 de notre éthylotest.
+objectives:
+  - Appliquer une méthode de dimensionnement en 9 étapes à tout capteur analogique
+  - Dimensionner un pont de CTN pour la meilleure linéarité et vérifier l’auto-échauffement
+  - Dimensionner un shunt 4–20 mA avec détection de défaut et protection
+  - Faire entrer un capteur ratiométrique 5 V dans la fenêtre 3,3 V du CAN
+  - Dimensionner l’étage complet du MQ-3 et justifier chaque valeur
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import SizingFlow from '@/components/diagrams/SizingFlow.astro';
+import MQ3Circuit from '@/components/diagrams/MQ3Circuit.astro';
+import DividerCalc from '@/components/calc/DividerCalc.astro';
+import RCCalc from '@/components/calc/RCCalc.astro';
+import Refs from '@/components/Refs.astro';
+
+## La méthode, en général
+
+Dimensionner, ce n’est pas essayer des résistances jusqu’à ce que ça marche. C’est une suite de petites décisions écrites — chacune justifiée par un chiffre — que l’on peut présenter en revue de conception ou en soutenance.
+
+<Diagram caption="La méthode de dimensionnement en 9 étapes utilisée dans chaque exemple de cette leçon.">
+  <SizingFlow lang="fr" />
+</Diagram>
+
+1. **Spécifier la mesure** — étendue, résolution, exactitude, temps de réponse, seuil de décision éventuel.
+2. **Lire la fiche technique** — les huit chiffres de la leçon 4.2.
+3. **Calculer la plage de sortie du capteur** — aux deux extrémités de l’étendue, avec l’excitation choisie.
+4. **Choisir la fenêtre du CAN** — pour l’ESP32 à 11 dB : 150–2450 mV ; gardez des marges aux deux bouts.
+5. **Concevoir la mise à l’échelle** — gain et décalage (leçon 4.3) : pont, amplificateur, shunt.
+6. **Vérifier la charge et les impédances** — chaque étage ≥ 10× la résistance de sortie du précédent, ou en tenir compte.
+7. **Fixer le filtre** — $f_c$ au-dessus de la bande du signal et en dessous de $f_s/2$.
+8. **Protéger et faire le bilan de puissance** — tension sur la broche en cas de défaut, puissance dans chaque résistance et dans le capteur.
+9. **Vérifier la résolution et prévoir la calibration** — ce que vaut un LSB en unités physiques ; quelles erreurs la calibration supprimera.
+
+La suite de la leçon applique quatre fois cette méthode. Lisez les trois premiers exemples rapidement pour le schéma, puis l’exemple MQ-3 en détail.
+
+---
+
+## Exemple A (général) — CTN pour un séchoir solaire, 20–80 °C
+
+**1 — Spécification.** Mesurer la température de la chambre de séchage de 20 à 80 °C, résolution 0,1 °C, réponse de quelques secondes.
+
+**2 — Fiche technique.** CTN 10 kΩ à 25 °C, B = 3950 K, ±1 %. Sa résistance suit le *modèle Beta* :
+
+$$
+R(T) = R_{25}\,\exp\!\left[B\left(\frac{1}{T} - \frac{1}{T_{25}}\right)\right] \quad (T \text{ en kelvins})
+$$
+
+**3 — Plage de sortie.** R(20 °C) ≈ 12,5 kΩ, R(50 °C) ≈ 3,59 kΩ, R(80 °C) ≈ 1,27 kΩ. La résistance varie d’un facteur 10 : très non linéaire.
+
+**5 — Mise à l’échelle.** Placez la CTN en haut d’un pont alimenté en 3,3 V et une résistance fixe $R_F$ en bas. Choisir $R_F$ égale à la résistance de la CTN **au milieu de l’étendue** (50 °C) donne la réponse la plus linéaire et la plus sensible à cet endroit : $R_F$ = 3,6 kΩ (valeur normalisée la plus proche). Alors :
+
+- à 20 °C : $V = 3{,}3 \times 3{,}6 / (3{,}6 + 12{,}5) \approx 0{,}74$ V
+- à 80 °C : $V = 3{,}3 \times 3{,}6 / (3{,}6 + 1{,}27) \approx 2{,}44$ V
+
+**4 — Fenêtre.** 0,74–2,44 V est dans 150–2450 mV. Pas besoin d’amplificateur.
+
+**6 — Charge.** La résistance de sortie du pont vaut au plus 3,6 kΩ ∥ 12,5 kΩ ≈ 2,8 kΩ — assez faible pour le CAN avec un condensateur de 100 nF.
+
+**7 — Filtre.** 2,8 kΩ × 100 nF → $f_c$ ≈ 570 Hz. La température varie en secondes : on pourrait mettre bien plus de capacité ; 100 nF sert surtout de réservoir de charge, la moyenne logicielle fait le reste.
+
+**8 — Auto-échauffement.** Le courant dans la CTN la chauffe. À 80 °C : $I = 3{,}3/(3{,}6\text{k} + 1{,}27\text{k}) \approx 0{,}68$ mA, donc $P = I^2 R \approx 0{,}58$ mW. L’erreur vaut $P/\delta$, où δ est la *constante de dissipation* de la fiche : avec, disons, δ = 2 mW/°C, cela fait environ 0,3 °C. Si c’est gênant, alimentez le pont par une GPIO uniquement pendant la mesure.
+
+**9 — Résolution.** Autour de 50 °C la sortie varie d’environ 30 mV/°C ; avec 0,8 mV par LSB, la résolution est d’environ 0,03 °C — mieux que demandé. L’exactitude dépend de la tolérance de la CTN et du modèle B : utilisez l’équation de **Steinhart–Hart** ou une calibration en deux points pour faire mieux que ±0,5 °C.
+
+```cpp
+float ntcCelsius(float mv) {             // CTN en haut, RF = 3600 ohms en bas, alimentation 3,3 V
+  const float VCC = 3300.0f, RF = 3600.0f, R25 = 10000.0f, B = 3950.0f, T25 = 298.15f;
+  float rNtc = RF * (VCC - mv) / mv;      // d'après l'équation du pont
+  float invT = 1.0f / T25 + logf(rNtc / R25) / B;
+  return 1.0f / invT - 273.15f;
+}
+```
+
+---
+
+## Exemple B (industriel) — transmetteur de pression 4–20 mA, 0–10 bar
+
+**1–2.** Un transmetteur deux fils associe 0 bar → 4 mA et 10 bar → 20 mA, alimenté par une boucle 24 V. Un courant inférieur à 4 mA signale un défaut (fil coupé, capteur en panne).
+
+**3–5. Shunt.** Une résistance convertit le courant en tension : $V = I \times R_{sh}$. Pour placer 20 mA juste sous le haut de la fenêtre : $R_{sh} = 2{,}4\ \text{V} / 20\ \text{mA} = 120\ \Omega$. Alors 4 mA → 0,48 V et 20 mA → 2,40 V : bien dans 150–2450 mV, et une boucle coupée (0 mA) lit près de 0 V — nettement différente du « zéro bar » à 0,48 V.
+
+**6.** La source est un courant : la charge n’est pas un problème ; un shunt à 0,1 % fixe l’exactitude.
+
+**7.** Filtre RC : 1 kΩ en série vers la broche plus 100 nF → $f_c$ ≈ 1,6 kHz ; ralentissez davantage si le procédé est lent.
+
+**8. Puissance et protection.** $P = I^2 R = (0{,}02)^2 \times 120 = 48$ mW : une résistance de 0,25 W est confortable. La résistance série de 1 kΩ et des diodes Schottky vers 3,3 V protègent la broche des erreurs de câblage sur une boucle 24 V ; les conceptions industrielles ajoutent une diode TVS.
+
+**9. Résolution.** L’étendue utile fait 1,92 V pour 10 bar, soit environ 0,19 V/bar : un LSB ≈ 0,004 bar. Conversion dans le firmware :
+
+```cpp
+float pressureBar(float mv) {
+  float mA = mv / 120.0f;                 // shunt = 120 ohms
+  if (mA < 3.6f) return NAN;              // boucle coupée ou capteur en défaut
+  return (mA - 4.0f) * 10.0f / 16.0f;     // 4..20 mA -> 0..10 bar
+}
+```
+
+---
+
+## Exemple C (électronique de puissance) — capteur de courant à effet Hall ACS712, ±5 A
+
+**1–2.** La sortie de l’ACS712 est **ratiométrique** : centrée sur VCC/2 (2,5 V sous 5 V) et variant de 185 mV/A pour la version 5 A. Sur ±5 A elle couvre environ 1,58–3,43 V. (Allegro classe ce composant « not for new design » — la méthode est la même pour ses successeurs.)
+
+**4–5. Pont.** Le maximum, 3,43 V, doit descendre à ≤ 2,45 V : rapport ≤ 0,71. Avec $R_1$ = 10 kΩ et $R_2$ = 22 kΩ le rapport vaut 0,69 → 1,08–2,36 V. Dans la fenêtre.
+
+**6.** La fiche impose une charge minimale sur la sortie ; 32 kΩ est très au-dessus des minimums usuels, la charge est négligeable.
+
+**9. Piège ratiométrique.** Si le 5 V varie de 2 %, la sortie à courant nul varie aussi. Mesurez l’alimentation sur un second canal du CAN et calculez le rapport, ou **remesurez le zéro** au démarrage quand aucun courant ne circule. Sensibilité sur la broche : 185 × 0,69 ≈ 127 mV/A, donc un LSB ≈ 6 mA.
+
+---
+
+## Exemple D (notre projet) — l’étage complet du MQ-3
+
+Les neuf mêmes étapes, en détail, pour l’éthylotest.
+
+<Diagram caption="Notre chaîne de mesure : branches de chauffage et de mesure dans le module, puis abaissement de niveau et filtrage anti-repliement avant l’ADC1.">
+  <MQ3Circuit lang="fr" />
+</Diagram>
+
+### Étape 1 — Spécifier
+
+- Zone d’intérêt : 0–1 mg/L d’alcool dans l’air expiré ; seuil de décision **0,25 mg/L** (réglable, vérifiez la limite légale locale).
+- L’essentiel : une **décision fiable autour du seuil**, pas une exactitude absolue à 1 mg/L.
+- Réponse : le capteur met quelques secondes ; on échantillonne à 10 Hz et on garde le maximum sur un souffle de 5 s.
+
+### Étape 2 — Fiche technique (leçon 4.2)
+
+Chauffage 5 V / ≈ 31 Ω ; Rs = 2–20 kΩ à 0,4 mg/L ; R0 défini à 0,4 mg/L ; air propre à environ 60 × R0 sur la courbe de sensibilité (au moins 5 × selon le tableau de spécifications) ; réponse en loi puissance.
+
+### Étape 3 — Plage de sortie, et choix de RL
+
+La sortie du module vaut $V_{AO} = 5 \cdot R_L / (R_s + R_L)$. Sa pente est maximale quand $R_s = R_L$ : **la meilleure sensibilité s’obtient en prenant RL égale à Rs au seuil de décision**. Avec la courbe $C = 0{,}4091\,(R_s/R_0)^{-1{,}497}$ (leçon 4.6), à 0,25 mg/L on obtient $R_s \approx 1{,}39\,R_0$. Avec $R_L = R_s(\text{seuil})$ :
+
+| Condition | Rs / R0 | $V_{AO}$ |
+| --- | --- | --- |
+| Air propre | ≈ 60 | ≈ 0,11 V |
+| **Seuil 0,25 mg/L** | ≈ 1,39 | **2,50 V (= VCC/2)** |
+| 1 mg/L | ≈ 0,55 | ≈ 3,6 V |
+| 4 mg/L (maximum du capteur) | ≈ 0,22 | ≈ 4,3 V |
+
+Avec un capteur nu, on monterait un potentiomètre en RL, réglé pour que AO lise 2,5 V au seuil. Avec un module, **mesurez sa RL** : si elle est très différente de 1,4 × R0, le seuil tombe plus haut ou plus bas sur la courbe — utilisable, mais moins sensible.
+
+### Étape 4 — Fenêtre du CAN
+
+150–2450 mV à 11 dB. On veut le seuil vers le milieu (≈ 1,25 V) et le maximum de 4 mg/L sous 2,45 V.
+
+### Étape 5 — Mise à l’échelle
+
+Un rapport de 0,5 projette 0–5 V sur 0–2,5 V : seuil à 1,25 V (centre de la fenêtre), 4 mg/L vers 2,15 V, air propre à 55 mV (sous 150 mV — sans importance : l’air propre n’a pas besoin d’exactitude, seulement d’être « nettement sous le seuil »).
+
+### Étape 6 — La charge : l’étape que tout le monde oublie
+
+La sortie AO n’est pas idéale : sa résistance de source vaut $R_s \parallel R_L$, environ $R_L/2$ au seuil. Le pont ($R_1 + R_2$) se retrouve en parallèle sur RL, si bien que le module voit en réalité $R_{L,eff} = R_L \parallel (R_1 + R_2)$.
+
+- Si la RL du module vaut ≈ 1 kΩ, un pont 10 k + 10 k (20 kΩ) change RL_eff de 5 % — acceptable.
+- Si RL vaut ≈ 10–20 kΩ (choix de sensibilité maximale), 20 kΩ **diviserait par deux** RL_eff — la courbe se déplace et la sensibilité chute.
+
+Règle : **R1 + R2 ≥ 10 × RL**. Avec RL ≈ 10 kΩ choisissez **47 kΩ + 47 kΩ** (94 kΩ) ; avec RL ≈ 1 kΩ, 10 k + 10 k convient. Utilisez la vraie $R_{L,eff}$ dans le calcul de Rs, ou plus simplement calibrez R0 *avec le pont branché* — une erreur de charge constante est alors absorbée par la calibration.
+
+<DividerCalc lang="fr" vin={4.3} r1={47} r2={47} rs={7} />
+
+### Étape 7 — Filtre
+
+La résistance de Thévenin du pont vaut 47 k ∥ 47 k = 23,5 kΩ. Échantillonner la valeur filtrée à 10 Hz (on suréchantillonne par rafales puis on moyenne, leçon 4.6) signifie fs/2 = 5 Hz pour le flux moyenné, mais la rafale elle-même échantillonne bien plus vite. Un condensateur céramique de **1 µF** donne $f_c$ ≈ 6,8 Hz et τ ≈ 23,5 ms : bruit et parasites Wi-Fi sont supprimés, et le temps d’établissement de 0,2 s est négligeable devant la réponse du capteur, qui se compte en secondes. 100 nF (fc ≈ 68 Hz) fonctionne aussi si l’on moyenne davantage.
+
+<RCCalc lang="fr" r={23.5} c={1000} fs={50} />
+
+### Étape 8 — Protection et puissance
+
+- Pire cas : AO bloquée à 5 V → 2,5 V sur la broche. Le pont *est* la protection.
+- Chauffage : 150–180 mA sous 5 V, ≈ 0,8 W. Prévoyez 200 mA sur un régulateur qui alimente aussi l’ESP32 (pics ≈ 250 mA avec le Wi-Fi) : choisissez ≥ 1 A pour la marge.
+- N’alimentez jamais le chauffage par le régulateur 3,3 V de l’ESP32 ou par une GPIO.
+
+### Étape 9 — Résolution et plan de calibration
+
+Autour du seuil, avec RL = Rs, la sortie varie d’environ **3,3 V par mg/L** sur AO, soit 1,67 V par mg/L après le pont. Un LSB (≈ 0,8 mV) correspond à environ **0,0005 mg/L** : l’électronique est bien plus précise que le capteur. L’exactitude est donc limitée par :
+
+- la dispersion entre pièces (Rs 2–20 kΩ) → **calibrer R0 pour chaque capteur** ;
+- la température et l’humidité → calibrer dans des conditions proches de l’usage, ou compenser avec un BME280 ;
+- le vieillissement et la contamination → recalibration périodique en air propre ;
+- la façon de souffler → durée de souffle fixe et détecteur de maximum.
+
+<Callout type="project" title="Correction du premier prototype">
+Le guide de prototypage rapide utilisait un pont **10 k / 20 k** (5 V → 3,33 V). Il protège la broche, mais il pousse le haut de la plage hors de la fenêtre précise 150–2450 mV et peut charger un module à grande RL. La conception dimensionnée est **R1 = R2 = 47 kΩ (ou 10 k + 10 k si votre RL ≈ 1 kΩ), 1 µF vers GND sur GPIO 34**, et `FACTEUR_PONT = 2.0` dans le firmware.
+</Callout>
+
+## Même méthode, d’autres projets
+
+| Projet | Capteur | Décision de dimensionnement clé |
+| --- | --- | --- |
+| Alarme de fuite de gaz | MQ-2 / MQ-5 | RL telle que le seuil d’alarme soit à VCC/2 ; même vérification de charge |
+| Irrigation selon l’humidité du sol | Sonde capacitive (0–3 V) | Pont ou rien ; forte moyenne ; calibration sec/mouillé |
+| Surveillance de batterie | Tension batterie 0–14 V | Rapport ≈ 0,17, grandes résistances pour économiser la batterie, réservoir 100 nF |
+| Protection en courant d’un moteur | Shunt + amplificateur | Gain tel que le courant de déclenchement soit à 70 % de la fenêtre |
+| Contrôle de procédé (pétrole et gaz) | Transmetteurs 4–20 mA | Shunt, protection, détection de défaut (exemple B) |
+
+## Vérifiez vos acquis
+
+- Refaites l’exemple A pour une sonde de congélateur de −10 à +40 °C. Quelle RF choisissez-vous ?
+- La RL de votre module MQ-3 mesure 200 kΩ. Quel pont choisissez-vous, et faut-il un suiveur ?
+- Pourquoi calibrer R0 avec le pont branché supprime-t-il une erreur de charge constante ?
+
+<Refs lang="fr" ids={['mq3-hanwei', 'pololu-mq3', 'wiki-steinhart', 'ti-420', 'acs712', 'idf-adc-v44', 'ti-cookbook']} />

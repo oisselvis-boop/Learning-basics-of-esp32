@@ -1,0 +1,15 @@
+---
+/** Wrapper for the course's own inline SVG diagrams. */
+interface Props { caption?: string; }
+const { caption } = Astro.props;
+---
+<figure class="diagram">
+  <div class="diagram-body"><slot /></div>
+  {caption && <figcaption>{caption}</figcaption>}
+</figure>
+<style>
+  .diagram { margin: 1.8rem 0; }
+  .diagram-body { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 1rem; overflow-x: auto; }
+  .diagram-body :global(svg) { display: block; width: 100%; height: auto; min-width: 560px; }
+  figcaption { margin-top: .55rem; font-size: .87rem; color: var(--muted); }
+</style>

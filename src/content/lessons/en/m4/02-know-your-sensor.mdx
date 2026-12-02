@@ -1,0 +1,101 @@
+---
+title: Know your sensor — types, outputs and datasheets
+module: m4
+order: 2
+duration: 30
+summary: Sensors come in a handful of electrical families, and each family calls for a specific front-end. Learn to classify a sensor, then extract the eight numbers that matter from its datasheet — with the MQ-3 as a worked example.
+objectives:
+  - Classify a sensor by its electrical output and know the front-end each family needs
+  - Extract the eight key figures from any sensor datasheet
+  - Read the MQ-3 datasheet like a design engineer and spot the traps
+  - Tell a bare sensor from a breakout module, and what the module adds
+---
+import Callout from '@/components/Callout.astro';
+import Figure from '@/components/Figure.astro';
+import Refs from '@/components/Refs.astro';
+
+## Classify before you design
+
+The first question about any sensor is not “what does it measure?” but **“what kind of electrical signal does it give me?”**. That decides the whole front-end.
+
+| Electrical family | How it behaves | Typical examples | Front-end you will need |
+| --- | --- | --- | --- |
+| **Resistive** (modulating) | Its resistance changes; you must *excite* it with a voltage or current to read it | NTC thermistor, MQ-x gas sensors, LDR, strain gauge, potentiometer | Divider or bridge, sometimes an amplifier |
+| **Voltage output** | Delivers a voltage proportional to the quantity | LM35, Hall-effect sensors, many “analog” modules | Level shifting, buffer, filter |
+| **Small-signal voltage** | Millivolts or microvolts | Thermocouple, strain-gauge bridge, piezo | Instrumentation amplifier, careful grounding |
+| **Current output** | Delivers a current, usually 4–20 mA | Industrial pressure, level and flow transmitters | Shunt resistor, protection |
+| **Frequency / pulse** | Information is in a frequency or pulse width | Flow meters, some humidity sensors, encoders | Timer capture / pulse counter |
+| **Digital bus** | Contains its own ADC; talks I²C, SPI, UART or 1-Wire | BME280, DS18B20, MPU6050 | Logic levels and pull-ups only (Module 8) |
+
+Two vocabulary words help: a **self-generating** (active) sensor produces energy from the measurand itself (thermocouple, piezo), while a **modulating** (passive) sensor only changes a property — like a resistance — and needs an external excitation. The MQ-3 is a modulating sensor: it needs a heater *and* a measuring voltage.
+
+<Figure lang="en" src="https://commons.wikimedia.org/wiki/Special:FilePath/NTC_Thermistor.jpg?width=640" alt="Green disc-shaped NTC thermistor soldered on a power-supply board" caption="A resistive sensor: an NTC thermistor (here used as an inrush limiter). The same component family is used to measure temperature in lesson 4.5." credit="Wikimedia Commons — “NTC Thermistor.jpg”" creditUrl="https://commons.wikimedia.org/wiki/File:NTC_Thermistor.jpg" license="CC BY-SA" width={360} />
+
+## The eight numbers to extract from any datasheet
+
+Open any sensor datasheet and hunt for these eight items. Write them in a small table before you draw a single wire — it is the input of the sizing method of lesson 4.5.
+
+1. **Supply and power** — voltage(s), current, warm-up power.
+2. **Output type and range** — the family above, and the minimum/maximum output.
+3. **Transfer function / sensitivity** — the equation or curve linking output to measurand.
+4. **Accuracy and tolerance** — and *under which conditions* they are specified.
+5. **Output impedance / required load** — can the next stage load it?
+6. **Response and warm-up time** — how fast, and how long before it is stable.
+7. **Environmental dependence** — temperature, humidity, cross-sensitivity to other quantities.
+8. **Absolute maximum ratings** — what destroys it.
+
+<Callout type="tip" title="Read the test conditions">
+Datasheet figures are only true under the stated conditions (temperature, humidity, supply, load resistor, warm-up time). If your circuit differs, your numbers will differ. Copy the conditions next to each figure in your table.
+</Callout>
+
+## Worked example: reading the MQ-3 datasheet
+
+The MQ-3 is a tin-dioxide (SnO₂) semiconductor sensor. Several manufacturers publish datasheets (Hanwei, Winsen); the values below come from those documents, linked at the end of the lesson.
+
+| Item | What the datasheets say | What it means for the design |
+| --- | --- | --- |
+| Measurand & range | Alcohol vapour, about **0.04–4 mg/L** | Our 0–1 mg/L region is inside |
+| Sensing principle | SnO₂ layer whose conductivity rises with alcohol | **Rs falls** when alcohol rises — the output is inverted and non-linear |
+| Heater | **VH = 5.0 V ± 0.2 V**, heater resistance **31 Ω ± 3 Ω**, heater power **≤ 900 mW** | 5² / 31 ≈ 0.8 W, i.e. about 150–180 mA depending on tolerance. Budget **200 mA** on the 5 V rail; never power it from the ESP32's 3.3 V pin |
+| Circuit voltage | VC ≤ 24 V DC, measured across a load resistor RL | We use VC = 5 V so the module works as sold |
+| Sensing resistance | **Rs = 2–20 kΩ in 0.4 mg/L alcohol** | A **10× spread between parts**: every sensor must be calibrated individually |
+| Reference R0 | R0 = Rs at 0.4 mg/L under the stated conditions | The sensitivity curve is plotted as Rs/R0 — a *ratio*, so the absolute value of RL cancels out (lesson 4.6) |
+| Sensitivity | Rs(air) / Rs(0.4 mg/L) **≥ 5** | Clean air gives a much higher resistance than alcohol |
+| Test conditions | 20 °C, 65 % RH, RL = 200 kΩ in the sensitivity figure, preheat **over 48 h** | Burn in a new sensor, and expect drift if your room is 30 °C and 80 % RH |
+| Environment | Temperature/humidity curves given | Accuracy depends on the room: compensation is an advanced option |
+| Load power limit | Ps = VC² · Rs / (Rs + RL)² | Maximum when Rs = RL; stays in the milliwatt range with RL ≥ a few kΩ |
+
+<Callout type="warning" title="Two classic traps">
+1. **Pinout drawings.** Pololu notes that one of the two package drawings in the common MQ-3 datasheet is wrong — check the pins with a multimeter (heater pins show ≈ 31 Ω).
+2. **The load resistor on modules.** Breakout modules solder their own RL (and sometimes a trimmer). Its value changes the output range and the source impedance seen by the ESP32. **Measure it** (power off, ohmmeter between AO and GND, with the sensor removed or knowing it is in parallel) before sizing anything.
+</Callout>
+
+## Bare sensor versus breakout module
+
+A typical MQ-3 *module* adds to the bare sensor:
+
+- the load resistor RL, producing the analog output **AO**;
+- a comparator (often an LM393) and a trimmer, producing a digital output **DO** that switches at an adjustable level;
+- a power LED and decoupling capacitor.
+
+For a measurement we only use **AO**: DO throws away the information we need (how much alcohol, not just “above a knob setting”). The module is convenient, but the engineer must still know RL — the module's datasheet rarely gives it.
+
+<Callout type="project" title="In our project">
+Fill this table for **your** module before lesson 4.5: heater current measured with a multimeter in series, RL measured, AO voltage in clean air after 10 minutes of warm-up, AO voltage near a cotton swab with hand sanitiser. These four numbers drive every later choice.
+</Callout>
+
+## Beyond the MQ-3: same method, other sensors
+
+- **NTC thermistor** — datasheet gives R25 (e.g. 10 kΩ), the B constant (e.g. 3950 K), tolerance, and the *dissipation constant* (mW/°C) that limits self-heating.
+- **4–20 mA transmitter** — datasheet gives the range mapped to 4 and 20 mA, loop supply range, and fault currents below 4 mA or above 20 mA.
+- **ACS712 current sensor** — ratiometric output centred at VCC/2, sensitivity in mV/A, required minimum load, bandwidth set by an external capacitor.
+
+All four are sized side by side in lesson 4.5.
+
+## Check yourself
+
+- Is a thermocouple self-generating or modulating? Which front-end does it need?
+- Why does the 2–20 kΩ spread of Rs force you to calibrate each MQ-3?
+- Compute the heater current at the extremes of the heater tolerance (28 Ω and 34 Ω).
+
+<Refs lang="en" ids={['mq3-hanwei', 'mq3-winsen', 'pololu-mq3', 'acs712', 'ti-420']} />

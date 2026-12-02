@@ -1,0 +1,81 @@
+---
+title: De la super-boucle au RTOS — ce que « temps réel » veut vraiment dire
+module: m7
+order: 1
+duration: 25
+summary: Temps réel signifie prévisible, pas rapide. Voyez où une super-boucle atteint ses limites, ce qu’apporte un noyau temps réel et ce qu’il coûte, et pourquoi tout sketch Arduino sur ESP32 tourne déjà sous FreeRTOS.
+objectives:
+  - Définir temps réel, échéance, latence et gigue ; distinguer temps réel strict et souple
+  - Expliquer la limite structurelle d’une super-boucle
+  - Énumérer ce qu’apporte un RTOS et ce qu’il coûte
+  - Décider quand un RTOS se justifie
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import Video from '@/components/Video.astro';
+import SuperloopVsRtos from '@/components/diagrams/SuperloopVsRtos.astro';
+import Refs from '@/components/Refs.astro';
+
+## Le temps réel, c’est une affaire d’échéances, pas de vitesse
+
+Un système est **temps réel** quand la justesse d’un résultat dépend non seulement de sa valeur, mais aussi du **moment** où il est produit. Une commande de freinage qui arrive après le mur est juste et inutile.
+
+| Terme | Signification | Exemple |
+| --- | --- | --- |
+| **Échéance** | Instant limite acceptable pour une réponse | la rampe du moteur doit être mise à jour toutes les 20 ms |
+| **Latence** | Temps entre un événement et le début de la réponse | appui bouton → buzzer |
+| **Gigue** | Variation de cette latence ou d’une période | la période capteur de 100 ms qui dure parfois 130 ms |
+| **Temps réel strict** | Manquer une échéance est une défaillance | airbag, limitation de courant moteur, ABS |
+| **Temps réel souple** | Manquer une échéance dégrade la qualité | page web rafraîchie en retard, coupures audio |
+
+Un RTOS ne rend pas le processeur plus rapide. Il rend le **pire cas prévisible** : le travail le plus urgent obtient toujours le processeur en premier, dans un délai borné.
+
+## Où la super-boucle atteint ses limites
+
+Le module 6 a construit l’éthylotest en super-boucle : lire le capteur, faire évoluer la machine à états, piloter le moteur, servir la page web — en boucle. Cela fonctionne, mais le minutage est **couplé** : chaque étape attend toutes les autres.
+
+<Diagram caption="À gauche : dans une super-boucle, une étape lente (servir une page web) retarde toutes les autres. À droite : sous un RTOS, l’ordonnanceur exécute toujours la tâche prête la plus urgente.">
+  <SuperloopVsRtos lang="fr" />
+</Diagram>
+
+Si l’envoi de la page web prend 300 ms, la rampe du moteur n’est pas mise à jour pendant 300 ms et la période capteur de 100 ms passe à 400 ms. On peut lutter par la discipline (découper le travail lent en petits morceaux non bloquants), mais chaque nouvelle fonction menace chaque échéance existante.
+
+## Ce qu’apporte un RTOS
+
+- **Des tâches** — fonctions indépendantes, chacune avec sa pile et sa priorité, écrites comme si elles avaient le processeur pour elles seules.
+- **Un ordonnanceur préemptif** — la tâche prête la plus prioritaire s’exécute ; une tâche plus urgente interrompt immédiatement une moins urgente.
+- **Des services de temps** — dormir pendant une durée, se réveiller périodiquement sans dérive, minuteurs logiciels.
+- **Une communication sûre** — files, sémaphores, mutex, notifications, groupes d’événements, conçus pour fonctionner entre tâches et depuis les interruptions.
+
+## Ce qu’il coûte
+
+- **De la RAM** : chaque tâche a besoin de sa propre pile (de centaines à milliers d’octets) et d’un bloc de contrôle.
+- **De nouvelles familles de bogues** : conditions de course, interblocage, famine, inversion de priorité (leçon 7.6).
+- **Un effort de conception** : priorités, découpage en tâches et communication doivent être réfléchis — ce qui est aussi un avantage, car cela impose une architecture claire.
+
+## Quand un RTOS se justifie-t-il ?
+
+| Situation | Super-boucle | RTOS |
+| --- | --- | --- |
+| Une ou deux activités simples, toutes rapides | ✓ le plus simple | excessif |
+| Urgences mélangées (boucle de commande + réseau) | fragile | ✓ |
+| Bibliothèques bloquantes (Wi-Fi, HTTP, système de fichiers) | pénible | ✓ |
+| Plusieurs développeurs sur des fonctions séparées | conflits | ✓ frontières claires |
+| Très petit microcontrôleur (2 Ko de RAM) | ✓ | souvent impossible |
+
+<Callout type="key" title="Vous utilisez déjà FreeRTOS">
+Sur l’ESP32, le core Arduino est construit sur ESP-IDF, et ESP-IDF sur FreeRTOS. Avant même `setup()`, le système a démarré l’ordonnanceur, créé les tâches Wi-Fi et système sur le cœur 0, et créé sur le cœur 1 une tâche `loopTask` qui appelle `setup()` une fois puis `loop()` indéfiniment. Contrairement à FreeRTOS standard, vous n’appelez jamais `vTaskStartScheduler()` vous-même : ESP-IDF le démarre automatiquement.
+</Callout>
+
+<Video lang="fr" id="F321087yYy4" title="Introduction to RTOS Part 1 — What is a Real-Time Operating System (RTOS)? (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+<Callout type="project" title="Dans notre projet">
+Échéances de l’éthylotest : rampe moteur toutes les **20 ms** (sécurité : un arrêt progressif ne doit jamais se figer), capteur toutes les **100 ms** (un souffle de 5 s doit être échantillonné régulièrement), motifs d’alarme toutes les **50 ms**, page web **au mieux**. Ces urgences différentes sont exactement la raison d’être d’un RTOS.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Classez en temps réel strict ou souple : un stimulateur cardiaque, une station météo qui envoie ses données toutes les 10 minutes, l’arrêt progressif de l’éthylotest.
+- Pourquoi un processeur deux fois plus rapide ne règle-t-il pas, en général, le problème de couplage de la super-boucle ?
+
+<Refs lang="fr" ids={['wiki-rtos', 'dk-what-is-rtos', 'dk-rtos-series', 'idf-freertos']} />

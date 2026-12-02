@@ -1,0 +1,144 @@
+---
+title: "Case study — the breathalyzer as five cooperating tasks"
+module: m7
+order: 7
+duration: 90
+kind: case-study
+summary: Put everything together. The breathalyzer is re-architected as five FreeRTOS tasks with one event queue, an event group, a mutex-protected snapshot, notifications and atomics. Read the design, study the complete code, run the test plan, then reuse the pattern for other products.
+objectives:
+  - Derive a task architecture from a product's requirements
+  - Justify every task, priority, core and communication channel
+  - Read and run the complete FreeRTOS firmware
+  - Validate it with a test plan that targets RTOS-specific risks
+  - Reuse the same architecture pattern for other embedded products
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import RtosArchitecture from '@/components/diagrams/RtosArchitecture.astro';
+import Refs from '@/components/Refs.astro';
+import { url as siteUrl } from '@/lib/paths';
+
+## From requirements to tasks
+
+Start from **what must happen and how urgently** — not from the code you already have.
+
+| Requirement | Timing | Becomes |
+| --- | --- | --- |
+| Ramp the wheel, stop progressively, brake when not authorised | every 20 ms, safety-critical | `motor` task, priority 4 |
+| Sample the MQ-3 regularly, filter it | every 100 ms | `sensor` task, priority 3 |
+| Decide: preheat → ready → measuring → authorised / alarm | on events, within ~100 ms | `decision` task, priority 2 — **single owner of the state** |
+| Show LEDs and buzzer patterns, short beeps | every 50 ms, cosmetic jitter OK | `alarm` task, priority 2 |
+| Serve the web app and API | best effort | `web` task, priority 1, on core 0 next to Wi-Fi |
+| React to buttons immediately | microseconds | 2 ISRs → queue |
+
+<Diagram caption="The case-study architecture: one input queue, one owner of the state, state broadcast as event-group bits, a mutex-protected snapshot for the web.">
+  <RtosArchitecture lang="en" />
+</Diagram>
+
+## Design decisions, justified
+
+1. **One input queue.** Measurements, buttons and web commands all become `Event` structs in `qEvents`. The decision task has a single entry point: easy to reason about, easy to test, no locks.
+2. **A gatekeeper for the state.** Only the decision task writes the state. Others *read* it: the motor and alarm tasks through **event-group bits** (cheap, non-blocking, every cycle), the web task through a **snapshot copied under a mutex** (a consistent picture of many fields).
+3. **Notifications for “beep N ms”.** One receiver (alarm task), one value, no object to create.
+4. **Atomics for single-writer values.** The motor task alone writes the current speed; the web task alone writes the set-point. `std::atomic<int>` makes each read/write indivisible without a lock.
+5. **Safety in the motor task, not in the web.** The wheel only turns if the `AUTHORISED` bit is set; the web can *ask*, never *force*. On reset, `setup()` applies the brake before anything else.
+6. **Cores.** Everything time-critical on core 1; the web server on core 0 with the Wi-Fi stack, so a slow HTTP client never steals CPU from the motor.
+
+## The code
+
+The complete firmware is ready to flash (Arduino IDE, “ESP32 Dev Module”, no extra library). It uses the same web page as the super-loop version, so you can compare both architectures with the same app.
+
+- <a href={siteUrl('code/ethylotest-freertos/ethylotest-freertos.ino')} download>ethylotest-freertos.ino</a> — the five tasks, ISRs and API
+- <a href={siteUrl('code/ethylotest-freertos/page_web.h')} download>page_web.h</a> — the smartphone web app (put it in the same folder)
+- <a href={siteUrl('code/ethylotest-superloop/ethylotest-superloop.ino')} download>ethylotest-superloop.ino</a> — the super-loop version, for comparison
+
+### The heart of it: setup()
+
+```cpp
+qEvents     = xQueueCreate(20, sizeof(Event));
+egState     = xEventGroupCreate();
+mtxSnapshot = xSemaphoreCreateMutex();
+
+// Stack sizes in BYTES on ESP-IDF FreeRTOS. Check the [STACK] report.
+xTaskCreatePinnedToCore(taskAlarm,    "alarm",    2048, NULL, 2, &hAlarm,    1);
+xTaskCreatePinnedToCore(taskMotor,    "motor",    2048, NULL, 4, &hMotor,    1);
+xTaskCreatePinnedToCore(taskDecision, "decision", 4096, NULL, 2, &hDecision, 1);
+xTaskCreatePinnedToCore(taskSensor,   "sensor",   3072, NULL, 3, &hSensor,   1);
+xTaskCreatePinnedToCore(taskWeb,      "web",      8192, NULL, 1, &hWeb,      0);
+
+attachInterrupt(digitalPinToInterrupt(PIN_BTN_TEST),  isrButtonTest,  FALLING);
+attachInterrupt(digitalPinToInterrupt(PIN_BTN_MOTOR), isrButtonMotor, FALLING);
+```
+
+### The decision task: one loop, one owner
+
+```cpp
+void taskDecision(void*) {
+  setState(PREHEAT);
+  Event ev;
+  for (;;) {
+    if (xQueueReceive(qEvents, &ev, pdMS_TO_TICKS(50)) == pdTRUE) handle(ev);  // inputs
+    checkTimers();        // 60 s preheat, 5 s blow, 60 s lockout, 10 min authorisation
+    publishSnapshot();    // copy for the web task, under the mutex (10 ms timeout)
+  }
+}
+```
+
+### The motor task: safety first
+
+```cpp
+void taskMotor(void*) {
+  TickType_t lastWake = xTaskGetTickCount();
+  int speed = 0;
+  for (;;) {
+    EventBits_t b = xEventGroupGetBits(egState);
+    bool allowed = (b & BIT_AUTHORISED) || ((b & BIT_MEASURING) && speed > 0);
+    int target = (allowed && (b & BIT_MOTOR_ON)) ? setpoint.load() : 0;
+    if (speed < target)      speed = min(target, speed + ACCEL_STEP);
+    else if (speed > target) speed = max(target, speed - DECEL_STEP);   // progressive stop
+    /* drive the L298N: run, active brake if not allowed, or free wheel */
+    currentSpeed.store(speed);
+    vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(20));
+  }
+}
+```
+
+Notice what is **absent**: no mutex in the motor task (it never waits on another task), no blocking call except the periodic delay. The most critical task is also the simplest.
+
+## Test plan — functional and RTOS-specific
+
+| # | Test | Pass criterion |
+| --- | --- | --- |
+| T1 | Power-up | wheel braked before Wi-Fi starts |
+| T2 | Start without a test (button and web) | refused, wheel still braked |
+| T3 | Negative test | AUTHORISED within 5 s, double beep |
+| T4 | Start, change speed | smooth ramp, speed follows the slider |
+| T5 | Positive test while running | progressive stop, then brake, alarm on phone |
+| T6 | Lockout | tests refused for 60 s, countdown visible |
+| **R1** | **Web stress**: refresh the page as fast as possible from 2 phones during T4–T5 | motor ramp unaffected (check with a GPIO trace: period stays 20 ms) |
+| **R2** | **Button storm**: press both buttons rapidly 50 times | no crash, no stuck state, queue never overflows into wrong behaviour |
+| **R3** | **Stack margin**: read `[STACK]` after 10 min of mixed use | every task ≥ 20 % of its stack free |
+| **R4** | **Heap stability**: 1 h run | free heap stable (no leak) |
+| **R5** | **Unplug** during T4 and power again | wheel braked on restart |
+
+R1 is the point of the whole module: in the super-loop version, a burst of web requests visibly disturbs the motor ramp; here it must not.
+
+## The same pattern, other products
+
+This architecture — **ISRs and periodic producers → one queue → a gatekeeper state machine → state bits for actuators → a mutex-protected snapshot for communications** — fits a surprising number of products:
+
+| Product | Producers | Gatekeeper | Actuator tasks | Comms |
+| --- | --- | --- | --- | --- |
+| Solar dryer controller | temperature/humidity tasks | dryer state machine (heating, venting, alarm) | fan PWM, heater relay | MQTT dashboard |
+| Smart energy meter | ADC sampling task, pulse ISR | billing / tariff logic | relay for load shedding | Wi-Fi upload, local display |
+| Pump station (oil & gas, water) | 4–20 mA pressure/level tasks, alarms ISR | pump sequencing and interlocks | pump starters, valves | Modbus RTU gateway |
+| Access control | badge reader UART task, door sensor ISR | access rules | lock driver, buzzer | event log to server |
+
+<Callout type="project" title="Your assignment">
+1. Flash the FreeRTOS version and run T1–T6 and R1–R5. Fill the table with measurements.
+2. Replace the timeout logic of the lockout with a **software timer** (lesson 7.3) and compare.
+3. Add a sixth task that logs every test result to the serial port in CSV — at which priority, and how does it get the data?
+4. In your report, draw the architecture diagram and justify each priority with the rate-monotonic and safety rules.
+</Callout>
+
+<Refs lang="en" ids={['freertos-book', 'dk-rtos-series', 'hymel-code', 'idf-smp', 'idf-freertos', 'aws-intertask']} />

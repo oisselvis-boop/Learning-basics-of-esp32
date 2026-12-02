@@ -1,0 +1,63 @@
+---
+import type { Lang } from '@/i18n/ui';
+interface Props { lang: Lang; r?: number; c?: number; fs?: number; }
+const { lang, r = 5, c = 100, fs = 10 } = Astro.props;
+const L = {
+  en: { title: 'RC low-pass filter calculator', r: 'Resistance seen by C (kΩ)', c: 'Capacitance (nF)', fs: 'Sampling rate (Hz)',
+        fc: 'Cut-off frequency fc', tau: 'Time constant τ = RC', settle: 'Settling to 12-bit accuracy (≈ 8.3 τ)', nyq: 'Nyquist frequency fs/2',
+        good: 'fc is below fs/2: noise above the Nyquist frequency is attenuated before sampling.', bad: 'fc is above fs/2: noise can alias into your measurement — raise C or R, or sample faster.' },
+  fr: { title: 'Calculateur de filtre RC passe-bas', r: 'Résistance vue par C (kΩ)', c: 'Capacité (nF)', fs: "Fréquence d'échantillonnage (Hz)",
+        fc: 'Fréquence de coupure fc', tau: 'Constante de temps τ = RC', settle: 'Établissement à la précision 12 bits (≈ 8,3 τ)', nyq: 'Fréquence de Nyquist fs/2',
+        good: 'fc est sous fs/2 : le bruit au-delà de Nyquist est atténué avant l’échantillonnage.', bad: 'fc est au-dessus de fs/2 : du bruit peut se replier dans la mesure — augmentez C ou R, ou échantillonnez plus vite.' },
+}[lang];
+---
+<div class="calc card" data-rc>
+  <div class="calc-title">⚙ {L.title}</div>
+  <div class="grid">
+    <label>{L.r}<input type="number" step="0.1" value={r} data-k="r" /></label>
+    <label>{L.c}<input type="number" step="1" value={c} data-k="c" /></label>
+    <label>{L.fs}<input type="number" step="1" value={fs} data-k="fs" /></label>
+  </div>
+  <dl class="out">
+    <div><dt>{L.fc}</dt><dd data-o="fc">—</dd></div>
+    <div><dt>{L.tau}</dt><dd data-o="tau">—</dd></div>
+    <div><dt>{L.settle}</dt><dd data-o="settle">—</dd></div>
+    <div><dt>{L.nyq}</dt><dd data-o="nyq">—</dd></div>
+  </dl>
+  <p class="verdict" data-o="verdict" data-good={L.good} data-bad={L.bad}></p>
+</div>
+<script>
+  const fmtF = (f: number) => f >= 1000 ? (f / 1000).toFixed(2) + ' kHz' : f.toFixed(f < 10 ? 2 : 1) + ' Hz';
+  const fmtT = (t: number) => t >= 1 ? t.toFixed(2) + ' s' : t >= 1e-3 ? (t * 1e3).toFixed(2) + ' ms' : (t * 1e6).toFixed(1) + ' µs';
+  document.querySelectorAll<HTMLElement>('[data-rc]').forEach((box) => {
+    const get = (k: string) => Number(box.querySelector<HTMLInputElement>(`[data-k="${k}"]`)!.value) || 0;
+    const set = (k: string, v: string) => (box.querySelector<HTMLElement>(`[data-o="${k}"]`)!.textContent = v);
+    const run = () => {
+      const R = get('r') * 1e3, C = get('c') * 1e-9, fs = get('fs');
+      const tau = R * C;
+      const fc = tau > 0 ? 1 / (2 * Math.PI * tau) : Infinity;
+      set('fc', isFinite(fc) ? fmtF(fc) : '∞');
+      set('tau', fmtT(tau));
+      set('settle', fmtT(tau * Math.log(4096)));
+      set('nyq', fmtF(fs / 2));
+      const v = box.querySelector<HTMLElement>('[data-o="verdict"]')!;
+      const ok = fc < fs / 2;
+      v.className = 'verdict ' + (ok ? 'good' : 'warn');
+      v.textContent = ok ? v.dataset.good! : v.dataset.bad!;
+    };
+    box.querySelectorAll('input').forEach((i) => i.addEventListener('input', run));
+    run();
+  });
+</script>
+<style>
+  .calc { padding: 1.1rem 1.2rem; margin: 1.6rem 0; border-left: 4px solid var(--primary); }
+  .calc-title { font-weight: 700; margin-bottom: .7rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .7rem; }
+  label { font-size: .82rem; color: var(--ink-2); display: flex; flex-direction: column; gap: .25rem; }
+  input { font: inherit; font-size: .95rem; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 8px; }
+  .out { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .6rem; margin: 1rem 0 .4rem; }
+  .out div { background: var(--surface); border-radius: 9px; padding: .55rem .7rem; }
+  dt { font-size: .75rem; color: var(--muted); } dd { margin: 0; font-weight: 700; font-size: 1.05rem; }
+  .verdict { margin: .5rem 0 0; font-size: .9rem; font-weight: 600; }
+  .verdict.good { color: var(--success); } .verdict.warn { color: var(--warning); }
+</style>

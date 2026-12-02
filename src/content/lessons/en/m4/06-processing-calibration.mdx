@@ -1,0 +1,187 @@
+---
+title: Digital processing, linearisation and calibration
+module: m4
+order: 6
+duration: 40
+summary: Turn ADC counts into trustworthy physical units. Oversampling, moving-average, exponential and median filters; linearisation by model or lookup table; two-point and model-based calibration — ending with the MQ-3's power-law curve fitted from its datasheet.
+objectives:
+  - Reduce noise with oversampling and choose between moving-average, EMA and median filters
+  - Relate an EMA coefficient to a time constant
+  - Linearise a sensor with a physical model or a lookup table
+  - Perform a two-point calibration and a model-based calibration
+  - Fit the MQ-3 power law from datasheet points and calibrate R0
+---
+import Callout from '@/components/Callout.astro';
+import Refs from '@/components/Refs.astro';
+
+## Step 1 — Clean the signal
+
+### Oversampling and averaging
+
+If the noise is random and uncorrelated, averaging N readings divides its standard deviation by √N:
+
+$$
+\sigma_{avg} = \frac{\sigma}{\sqrt{N}}
+$$
+
+16 readings → noise ÷ 4; 64 → ÷ 8. The cost is time (N conversions) and the fact that averaging only removes *random* noise — not offset, gain error or non-linearity.
+
+### Three filters every embedded engineer uses
+
+| Filter | Update | Strengths | Weaknesses |
+| --- | --- | --- | --- |
+| Moving average (N points) | mean of the last N samples | simple, linear phase | needs a buffer of N values; delay of N/2 samples |
+| Exponential (EMA, first-order IIR) | $y_k = \alpha\,x_k + (1-\alpha)\,y_{k-1}$ | one variable, cheap, digital twin of an RC filter | infinite memory; a big spike leaves a tail |
+| Median (3 or 5 points) | middle value of the sorted window | removes isolated spikes (motor noise, Wi-Fi bursts) without blurring edges | non-linear; needs sorting |
+
+The EMA coefficient is tied to a time constant. With a sampling period $T_s$:
+
+$$
+\tau \approx T_s\,\frac{1 - \alpha}{\alpha}
+$$
+
+At 10 Hz ($T_s$ = 0.1 s), α = 0.3 gives τ ≈ 0.23 s: smooth, yet fast enough to follow a 5-second breath.
+
+```cpp
+// Median of 3 then EMA — a robust default for slow sensors
+float median3(float a, float b, float c) {
+  return max(min(a, b), min(max(a, b), c));
+}
+
+float filtered = 0;
+void onNewSample(float x0, float x1, float x2) {   // three latest raw values
+  const float ALPHA = 0.3f;
+  float m = median3(x0, x1, x2);
+  filtered = ALPHA * m + (1 - ALPHA) * filtered;
+}
+```
+
+<Callout type="warning" title="Filter where it belongs">
+A digital filter cannot remove aliasing (lesson 4.3) and cannot fix clipping. Use it to polish a signal that the analog front-end already delivers correctly.
+</Callout>
+
+## Step 2 — Linearise: from volts to physical units
+
+Most sensors are not linear. Three approaches, from most physical to most empirical:
+
+1. **Physical model.** Use the equation of the sensor: Beta or Steinhart–Hart for an NTC, the power law for the MQ-3. Few parameters, good extrapolation.
+2. **Lookup table with interpolation.** Store measured or datasheet points and interpolate linearly between them. Works for any curve, costs memory.
+3. **Polynomial fit.** Fit a 2nd- or 3rd-order polynomial over the useful range. Fast to compute, dangerous outside the fitted range.
+
+```cpp
+// Linear interpolation in a lookup table (x ascending)
+float lut(float x, const float* xs, const float* ys, int n) {
+  if (x <= xs[0]) return ys[0];
+  for (int i = 1; i < n; i++)
+    if (x <= xs[i]) return ys[i-1] + (ys[i] - ys[i-1]) * (x - xs[i-1]) / (xs[i] - xs[i-1]);
+  return ys[n-1];
+}
+```
+
+## Step 3 — Calibrate: remove the errors you can measure
+
+### Two-point calibration (linear sensors and the ADC itself)
+
+Measure two known references — a low one and a high one — and solve for gain and offset:
+
+$$
+\text{gain} = \frac{Y_{high} - Y_{low}}{X_{high} - X_{low}}, \qquad \text{offset} = Y_{low} - \text{gain}\cdot X_{low}
+$$
+
+This corrects any linear error in the *whole chain* (divider tolerance, ADC gain, sensor offset) at once. It is how you calibrate a voltage divider with a multimeter, a 4–20 mA input with a loop calibrator, or a load cell with two weights.
+
+### Model-based calibration (non-linear sensors)
+
+When you have a model, calibration means **measuring the parameter that varies from part to part**. For the MQ-3 that parameter is R0.
+
+## Worked example: the MQ-3 curve, from datasheet to firmware
+
+### 1. Read points from the datasheet curve
+
+The sensitivity figure plots Rs/R0 against concentration on **log–log** axes, and the alcohol curve is close to a straight line. A straight line in log–log is a **power law**:
+
+$$
+\log C = \log A + B\,\log\frac{R_s}{R_0} \quad\Longleftrightarrow\quad C = A\left(\frac{R_s}{R_0}\right)^{B}
+$$
+
+Read 4 to 6 points off the alcohol curve (concentration, Rs/R0). By definition of R0, one point is (0.4 mg/L, 1.0).
+
+### 2. Fit A and B
+
+A linear regression on the logarithms gives the slope B and intercept log A:
+
+```python
+import numpy as np
+# (Rs/R0, mg/L) read from the datasheet curve -- replace with YOUR readings
+ratio = np.array([2.3, 1.6, 1.0, 0.62, 0.42, 0.25])
+conc  = np.array([0.1, 0.2, 0.4, 0.8, 1.6, 4.0])
+B, logA = np.polyfit(np.log10(ratio), np.log10(conc), 1)
+print(f"A = {10**logA:.4f}, B = {B:.3f}")
+```
+
+Widely used values for the MQ-3 are A ≈ 0.4091 and B ≈ −1.497; your own fit should land close. Note that at Rs/R0 = 1 the model gives A ≈ 0.41 mg/L — consistent with the definition of R0 at 0.4 mg/L.
+
+### 3. From voltage to Rs — and why RL cancels
+
+From the divider formula of the module, $R_s = R_L\,(V_{cc} - V_{AO}) / V_{AO}$. Since the model only uses the **ratio** Rs/R0, and R0 is measured with the same RL, the value of RL cancels: you can compute Rs “in units of RL” without knowing RL. (Lesson 4.5 explains why RL still matters for *sensitivity*.)
+
+### 4. Calibrate R0 in clean air
+
+The datasheet curve gives Rs/R0 ≈ 60 in clean air. After warm-up, in a ventilated room with no alcohol around:
+
+$$
+R_0 = \frac{\overline{R_s}_{\,air}}{60}
+$$
+
+Store R0 in non-volatile memory (NVS through `Preferences`) so that it survives power cycles, and offer a “recalibrate” command.
+
+```cpp
+#include <Preferences.h>
+Preferences nvs;
+float r0 = -1;
+
+float rsFromMv(float mvAtPin) {                 // Rs in units of RL
+  const float VCC = 5.0f, DIVIDER = 2.0f;        // 47k/47k -> x2
+  float v = constrain(mvAtPin * DIVIDER / 1000.0f, 0.02f, VCC - 0.02f);
+  return (VCC - v) / v;
+}
+
+float mgPerL(float rs) {
+  if (r0 <= 0) return NAN;
+  return 0.4091f * powf(rs / r0, -1.497f);
+}
+
+void calibrateCleanAir(float meanRsAir) {
+  r0 = meanRsAir / 60.0f;
+  nvs.begin("ethylo", false);
+  nvs.putFloat("r0", r0);
+  nvs.end();
+}
+```
+
+### 5. Know your remaining error
+
+| Error source | Removed by | What remains |
+| --- | --- | --- |
+| ADC gain/offset | eFuse calibration (`analogReadMilliVolts`) | a few % at range ends on the original ESP32 |
+| Divider tolerance, loading | R0 calibrated with the divider connected | none, if constant |
+| Part-to-part Rs spread | R0 calibration | none at calibration conditions |
+| Temperature & humidity | — (or compensation with a BME280) | can be tens of % |
+| Curve model | fit on several points | depends on fit quality |
+| Ageing, contamination | periodic recalibration | drift between calibrations |
+
+<Callout type="key" title="State it honestly">
+A calibrated MQ-3 prototype is excellent for a **yes/no decision with a margin**. It is not a certified breath analyser: those use electrochemical (fuel-cell) sensors, controlled sampling and traceable calibration. Saying so in your defence shows engineering maturity.
+</Callout>
+
+<Callout type="project" title="In our project">
+Burst of 16 readings in millivolts → median-of-3 → EMA (α = 0.3) → Rs in RL units → Rs/R0 → power law → peak over 5 s → compare with 0.25 mg/L. R0 is calibrated automatically on first boot after warm-up and stored in NVS.
+</Callout>
+
+## Check yourself
+
+- You need noise ÷ 10. How many samples do you average?
+- Why does a median filter suit a motor-driven system better than a moving average?
+- Your fit gives B = −1.2. Is the sensor broken, or are your curve readings imprecise? How would you check?
+
+<Refs lang="en" ids={['mq3-hanwei', 'wiki-steinhart', 'esp-adc-blog', 'idf-adc-stable', 'adi-mt002']} />

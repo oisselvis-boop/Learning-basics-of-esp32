@@ -1,0 +1,95 @@
+---
+import { t, type Lang } from '@/i18n/ui';
+import type { QuizQuestion } from '@/data/quizzes';
+
+interface Props { lang: Lang; id: string; questions: QuizQuestion[]; }
+const { lang, id, questions } = Astro.props;
+const answers = questions.map((q) => q.answer);
+---
+<form class="quiz" data-quiz={id} data-answers={JSON.stringify(answers)}
+      data-msg-pass={t(lang, 'quiz.pass')} data-msg-fail={t(lang, 'quiz.fail')} data-msg-unanswered={t(lang, 'quiz.unanswered')}>
+  {questions.map((q, i) => (
+    <fieldset class="q card" data-q={i}>
+      <legend><span class="num">{i + 1}</span>{q.q[lang]}</legend>
+      {q.code && <pre class="qcode"><code>{q.code}</code></pre>}
+      <div class="opts">
+        {q.options[lang].map((o, j) => (
+          <label class="opt" data-opt={j}>
+            <input type="radio" name={`q${i}`} value={j} />
+            <span>{o}</span>
+          </label>
+        ))}
+      </div>
+      <p class="explain" hidden>{q.explain[lang]}</p>
+    </fieldset>
+  ))}
+  <div class="quiz-actions">
+    <button type="submit" class="btn btn-primary">{t(lang, 'quiz.submit')}</button>
+    <button type="button" class="btn btn-ghost" data-retry hidden>{t(lang, 'quiz.retry')}</button>
+    <div class="result" aria-live="polite"></div>
+  </div>
+</form>
+<script>
+  document.querySelectorAll<HTMLFormElement>('form[data-quiz]').forEach((form) => {
+    const answers: number[] = JSON.parse(form.dataset.answers || '[]');
+    const result = form.querySelector<HTMLElement>('.result')!;
+    const retry = form.querySelector<HTMLButtonElement>('[data-retry]')!;
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const chosen = answers.map((_, i) => {
+        const c = form.querySelector<HTMLInputElement>(`input[name="q${i}"]:checked`);
+        return c ? Number(c.value) : -1;
+      });
+      if (chosen.includes(-1)) { result.textContent = form.dataset.msgUnanswered!; result.className = 'result warn'; return; }
+      let good = 0;
+      chosen.forEach((c, i) => {
+        const fs = form.querySelector<HTMLElement>(`[data-q="${i}"]`)!;
+        fs.querySelectorAll<HTMLElement>('.opt').forEach((o) => {
+          const j = Number(o.dataset.opt);
+          o.classList.toggle('correct', j === answers[i]);
+          o.classList.toggle('wrong', j === c && c !== answers[i]);
+        });
+        fs.classList.toggle('ok', c === answers[i]);
+        fs.classList.toggle('ko', c !== answers[i]);
+        fs.querySelector<HTMLElement>('.explain')!.hidden = false;
+        fs.querySelectorAll('input').forEach((inp) => (inp.disabled = true));
+        if (c === answers[i]) good++;
+      });
+      const score = Math.round((good / answers.length) * 100);
+      const pass = score >= 70;
+      result.innerHTML = `<strong>${score} %</strong> (${good}/${answers.length}) — ${pass ? form.dataset.msgPass : form.dataset.msgFail}`;
+      result.className = 'result ' + (pass ? 'pass' : 'fail');
+      retry.hidden = false;
+      window.dispatchEvent(new CustomEvent('quiz-scored', { detail: { id: form.dataset.quiz, score } }));
+      result.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    retry.addEventListener('click', () => {
+      form.reset();
+      form.querySelectorAll('input').forEach((inp) => (inp.disabled = false));
+      form.querySelectorAll('.opt').forEach((o) => o.classList.remove('correct', 'wrong'));
+      form.querySelectorAll('.q').forEach((q) => q.classList.remove('ok', 'ko'));
+      form.querySelectorAll<HTMLElement>('.explain').forEach((x) => (x.hidden = true));
+      result.textContent = ''; retry.hidden = true;
+      window.scrollTo({ top: form.offsetTop - 90, behavior: 'smooth' });
+    });
+  });
+</script>
+<style>
+  .quiz { display: grid; gap: 1rem; }
+  .q { border: 1px solid var(--line); padding: 1.1rem 1.2rem; margin: 0; }
+  .q.ok { border-color: #9fd8c0; } .q.ko { border-color: #efb8bf; }
+  legend { font-weight: 600; display: flex; gap: .6rem; float: left; width: 100%; margin-bottom: .7rem; }
+  legend + * { clear: both; }
+  .num { flex: 0 0 26px; height: 26px; border-radius: 50%; background: var(--primary-soft); color: var(--primary-dark); display: grid; place-items: center; font-size: .82rem; }
+  .qcode { clear: both; background: #22272e; color: #adbac7; }
+  .opts { display: grid; gap: .45rem; clear: both; }
+  .opt { display: flex; gap: .6rem; align-items: flex-start; padding: .55rem .75rem; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; background: #fff; }
+  .opt:hover { border-color: var(--primary); }
+  .opt input { margin-top: .35rem; }
+  .opt.correct { background: var(--success-soft); border-color: var(--success); }
+  .opt.wrong { background: var(--danger-soft); border-color: var(--danger); }
+  .explain { margin: .8rem 0 0; padding: .7rem .9rem; background: var(--surface); border-radius: 9px; font-size: .93rem; color: var(--ink-2); }
+  .quiz-actions { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; }
+  .result { font-size: 1rem; }
+  .result.pass { color: var(--success); } .result.fail { color: var(--danger); } .result.warn { color: var(--warning); }
+</style>

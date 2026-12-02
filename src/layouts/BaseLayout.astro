@@ -1,0 +1,122 @@
+---
+import 'katex/dist/katex.min.css';
+import '@/styles/global.css';
+import { t, otherLang, type Lang } from '@/i18n/ui';
+import { url } from '@/lib/paths';
+
+interface Props {
+  lang: Lang;
+  title?: string;
+  description?: string;
+  /** path after the language prefix, e.g. "modules/m4/" — used for the language switch */
+  path?: string;
+  active?: 'course' | 'resources';
+}
+const { lang, title, description, path = '', active } = Astro.props;
+const other = otherLang(lang);
+const fullTitle = title ? `${title} · ${t(lang, 'site.title')}` : t(lang, 'site.title');
+const desc = description ?? t(lang, 'hero.lead');
+---
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={desc} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={desc} />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href={url('favicon.svg')} type="image/svg+xml" />
+    <link rel="alternate" hreflang={other} href={url(`${other}/${path}`)} />
+  </head>
+  <body data-base={import.meta.env.BASE_URL}>
+    <header class="site-header">
+      <div class="container inner">
+        <a class="brand" href={url(`${lang}/`)}>
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M8 38h10l5-14 7 22 6-16 4 8h16" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="brand-text">{t(lang, 'site.title')}<small>{t(lang, 'site.tagline')}</small></span>
+        </a>
+        <nav class="nav" aria-label="main">
+          <a href={url(`${lang}/#syllabus`)} class:list={[{ active: active === 'course' }]}>{t(lang, 'nav.course')}</a>
+          <a href={url(`${lang}/resources/`)} class:list={['hide-sm', { active: active === 'resources' }]}>{t(lang, 'nav.resources')}</a>
+          <a class="lang-switch" href={url(`${other}/${path}`)} hreflang={other} lang={other}>{t(lang, 'nav.switch')}</a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <slot />
+    </main>
+    <footer class="site-footer">
+      <div class="container row">
+        <div style="max-width: 720px">{t(lang, 'footer.note')}</div>
+        <div>
+          <button class="linkish" data-reset-progress data-confirm={t(lang, 'progress.confirm')}>{t(lang, 'progress.reset')}</button>
+          <div>{t(lang, 'footer.made')}</div>
+        </div>
+      </div>
+    </footer>
+    <script>
+      // ---------- Progress store (localStorage, per device) ----------
+      const KEY = 'esp32course.progress.v1';
+      type Store = { lessons: Record<string, number>; quizzes: Record<string, number> };
+      function load(): Store {
+        try { return JSON.parse(localStorage.getItem(KEY) || '') as Store; } catch { return { lessons: {}, quizzes: {} }; }
+      }
+      function save(s: Store) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* private mode */ } }
+      const store = load();
+      store.lessons ??= {}; store.quizzes ??= {};
+
+      function refresh() {
+        // lesson check marks
+        document.querySelectorAll<HTMLElement>('[data-lesson-check]').forEach((el) => {
+          el.classList.toggle('done', !!store.lessons[el.dataset.lessonCheck!]);
+        });
+        // module progress bars: data-ids="m4/01,m4/02" (+ optional quiz)
+        document.querySelectorAll<HTMLElement>('[data-progress-ids]').forEach((el) => {
+          const ids = (el.dataset.progressIds || '').split(',').filter(Boolean);
+          const quiz = el.dataset.progressQuiz;
+          const total = ids.length + (quiz ? 1 : 0);
+          let done = ids.filter((id) => store.lessons[id]).length;
+          if (quiz && (store.quizzes[quiz] ?? 0) >= 70) done += 1;
+          const pct = total ? Math.round((done / total) * 100) : 0;
+          const bar = el.querySelector<HTMLElement>('.progress > span');
+          if (bar) bar.style.width = pct + '%';
+          const lbl = el.querySelector<HTMLElement>('[data-progress-pct]');
+          if (lbl) lbl.textContent = pct + ' %';
+        });
+        // complete buttons
+        document.querySelectorAll<HTMLButtonElement>('[data-complete-btn]').forEach((btn) => {
+          const id = btn.dataset.completeBtn!;
+          const done = !!store.lessons[id];
+          btn.classList.toggle('btn-success', done);
+          btn.classList.toggle('btn-primary', !done);
+          btn.textContent = done ? '✓ ' + btn.dataset.labelDone : btn.dataset.labelTodo!;
+        });
+        // quiz best scores
+        document.querySelectorAll<HTMLElement>('[data-quiz-best]').forEach((el) => {
+          const v = store.quizzes[el.dataset.quizBest!];
+          el.textContent = v === undefined ? '—' : v + ' %';
+        });
+      }
+
+      document.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement;
+        const btn = target.closest<HTMLButtonElement>('[data-complete-btn]');
+        if (btn) {
+          const id = btn.dataset.completeBtn!;
+          if (store.lessons[id]) delete store.lessons[id]; else store.lessons[id] = Date.now();
+          save(store); refresh();
+        }
+        const reset = target.closest<HTMLElement>('[data-reset-progress]');
+        if (reset && confirm(reset.dataset.confirm)) { store.lessons = {}; store.quizzes = {}; save(store); refresh(); }
+      });
+      window.addEventListener('quiz-scored', (e) => {
+        const { id, score } = (e as CustomEvent).detail as { id: string; score: number };
+        store.quizzes[id] = Math.max(score, store.quizzes[id] ?? 0);
+        save(store); refresh();
+      });
+      refresh();
+    </script>
+  </body>
+</html>

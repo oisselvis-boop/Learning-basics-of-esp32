@@ -1,0 +1,104 @@
+---
+title: Pitfalls, debugging and sizing
+module: m7
+order: 6
+duration: 35
+summary: The five classic RTOS bugs — stack overflow, starvation, race conditions, deadlock and priority inversion — how to recognise each one from its symptoms, how to prevent it, and the tools to measure stacks, heap and timing on the ESP32.
+objectives:
+  - Recognise the five classic RTOS bugs from their symptoms
+  - Size task stacks from measurements
+  - Use the task watchdog as a safety net, not a crutch
+  - Prevent deadlock with lock ordering and timeouts
+  - Measure timing with logs and a GPIO + logic analyser
+---
+import Callout from '@/components/Callout.astro';
+import Video from '@/components/Video.astro';
+import Refs from '@/components/Refs.astro';
+
+## The five classic bugs
+
+| Bug | Typical symptom | Root cause | Prevention |
+| --- | --- | --- | --- |
+| **Stack overflow** | random crashes, “Guru Meditation”, corrupted variables, often after adding a `printf` or a big local array | task stack too small | measure the high-water mark; large buffers static or on the heap |
+| **Starvation** | some tasks never run; watchdog reset | a higher-priority task never blocks | every task blocks; rational priorities |
+| **Race condition** | wrong values “sometimes”; disappears with debug prints | unprotected shared data | queues, mutex, critical sections, atomics |
+| **Deadlock** | two or more tasks freeze forever | circular wait on locks | fixed lock order, timeouts, fewer locks |
+| **Priority inversion** | a high-priority task is late although the CPU is “free enough” | low task holds a lock, medium task preempts it | use a **mutex** (priority inheritance), short critical sections |
+
+## Stack overflow: measure, don't guess
+
+```cpp
+// print the minimum free stack (bytes on ESP32) of each task every 10 s
+Serial.printf("motor %u  sensor %u  web %u  heap %u\n",
+  uxTaskGetStackHighWaterMark(hMotor),
+  uxTaskGetStackHighWaterMark(hSensor),
+  uxTaskGetStackHighWaterMark(NULL),       // NULL = the calling task
+  ESP.getFreeHeap());
+```
+
+Run every feature (web page open, tests, alarms) for several minutes, read the minimum, and set each stack to the used amount + at least 20 %. What eats stack: `printf`-family functions, `String` manipulation, large local arrays, deep recursion. ESP-IDF can also detect overflow at runtime (stack canary / watchpoint options in menuconfig).
+
+## Starvation and the task watchdog
+
+ESP-IDF includes a **Task Watchdog Timer (TWDT)** that resets the chip (or prints a warning) when a watched task has not reported for a few seconds. By default it watches the idle tasks: if the idle task cannot run, some task is hogging the CPU.
+
+- Treat a TWDT message as a **design bug** (a task that never blocks), not as something to silence.
+- For a safety-critical task, subscribe it explicitly (`esp_task_wdt_add(NULL)`) and call `esp_task_wdt_reset()` in its loop: if it ever hangs, the system restarts into its safe state (wheel locked).
+
+## Deadlock
+
+Task A holds mutex 1 and waits for mutex 2; task B holds mutex 2 and waits for mutex 1. Neither can continue.
+
+- **Lock ordering**: every task takes mutexes in the same global order (always 1 then 2).
+- **Timeouts**: never `portMAX_DELAY` on a mutex in production code; on timeout, release what you hold, log, retry.
+- **Fewer locks**: a *gatekeeper task* that alone owns a resource (all others send it requests through a queue) removes the lock entirely — our decision task is exactly a gatekeeper for the system state.
+
+<Video lang="en" id="hRsWi4HIENc" title="Introduction to RTOS Part 10 — Deadlock and Starvation" publisher="DigiKey · Shawn Hymel" />
+
+## Seeing timing
+
+Logs tell you *what* happened; to see *when*, toggle a spare GPIO at the start and end of a task and watch it on a logic analyser or oscilloscope:
+
+```cpp
+void taskMotor(void*) {
+  TickType_t last = xTaskGetTickCount();
+  for (;;) {
+    digitalWrite(DEBUG_PIN, HIGH);   // start of the job
+    rampAndDrive();
+    digitalWrite(DEBUG_PIN, LOW);    // end of the job
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(20));
+  }
+}
+```
+
+The trace shows the real period, the jitter, the execution time and preemptions — information no `printf` can give without disturbing the timing. Run-time statistics (`vTaskGetRunTimeStats`, if enabled in the configuration) give the CPU share of each task.
+
+## Memory: heap and fragmentation
+
+Creating tasks, queues and `String`s uses the heap. Watch `ESP.getFreeHeap()` and the largest free block over hours: a steady decline is a leak; a large free total but small largest block is fragmentation. Prefer creating all RTOS objects once at start-up and reusing buffers.
+
+<Video lang="en" id="Qske3yZRW5I" title="Introduction to RTOS Part 4 — Memory Management" publisher="DigiKey · Shawn Hymel" />
+
+## A pre-flight checklist
+
+- [ ] Every task blocks (delay, queue, semaphore, notification) in each loop iteration.
+- [ ] Priorities follow periods/deadlines; best-effort work is lowest.
+- [ ] No shared variable is written by two tasks without protection.
+- [ ] Mutexes: same order everywhere, timeouts, short sections, never in ISRs.
+- [ ] ISRs: short, `IRAM_ATTR`, FromISR API, `portYIELD_FROM_ISR`.
+- [ ] Stack high-water marks measured, ≥ 20 % margin.
+- [ ] Heap stable over a long run.
+- [ ] Safe state on reset (wheel locked) verified by pulling the plug mid-test.
+
+<Callout type="project" title="In our project">
+The case-study code prints a `[STACK]` line every 10 s with the high-water mark of all five tasks and the free heap — use it to tune the stack sizes. The decision task is the single owner (gatekeeper) of the state, so no mutex is ever taken while holding another.
+</Callout>
+
+## Check yourself
+
+- After adding a `Serial.printf` with six floats, the sensor task crashes randomly. First suspect? How do you confirm it?
+- Explain how a gatekeeper task removes a deadlock risk.
+
+<Video lang="en" id="LPSHUcH5aQc" title="Introduction to RTOS Part 12 — Multicore Systems" publisher="DigiKey · Shawn Hymel" />
+
+<Refs lang="en" ids={['freertos-book', 'dk-rtos-series', 'idf-freertos', 'idf-smp', 'aws-intertask']} />

@@ -1,0 +1,187 @@
+---
+title: Traitement numérique, linéarisation et calibration
+module: m4
+order: 6
+duration: 40
+summary: Transformer des comptes du CAN en unités physiques fiables. Suréchantillonnage, moyenne glissante, filtres exponentiel et médian ; linéarisation par modèle ou par table ; calibration en deux points et par modèle — jusqu’à la loi puissance du MQ-3 ajustée à partir de sa fiche.
+objectives:
+  - Réduire le bruit par suréchantillonnage et choisir entre moyenne glissante, EMA et médiane
+  - Relier le coefficient d’un EMA à une constante de temps
+  - Linéariser un capteur par un modèle physique ou une table
+  - Réaliser une calibration en deux points et une calibration par modèle
+  - Ajuster la loi puissance du MQ-3 à partir de la fiche et calibrer R0
+---
+import Callout from '@/components/Callout.astro';
+import Refs from '@/components/Refs.astro';
+
+## Étape 1 — Nettoyer le signal
+
+### Suréchantillonnage et moyenne
+
+Si le bruit est aléatoire et non corrélé, moyenner N lectures divise son écart-type par √N :
+
+$$
+\sigma_{moy} = \frac{\sigma}{\sqrt{N}}
+$$
+
+16 lectures → bruit ÷ 4 ; 64 → ÷ 8. Le prix : du temps (N conversions), et le fait que la moyenne ne supprime que le bruit *aléatoire* — pas le décalage, l’erreur de gain ni la non-linéarité.
+
+### Trois filtres que tout ingénieur embarqué utilise
+
+| Filtre | Mise à jour | Points forts | Points faibles |
+| --- | --- | --- | --- |
+| Moyenne glissante (N points) | moyenne des N derniers échantillons | simple, phase linéaire | tampon de N valeurs ; retard de N/2 échantillons |
+| Exponentiel (EMA, IIR du 1er ordre) | $y_k = \alpha\,x_k + (1-\alpha)\,y_{k-1}$ | une seule variable, peu coûteux, jumeau numérique d’un filtre RC | mémoire infinie ; un gros pic laisse une traîne |
+| Médian (3 ou 5 points) | valeur centrale de la fenêtre triée | supprime les pics isolés (parasites moteur, rafales Wi-Fi) sans adoucir les fronts | non linéaire ; nécessite un tri |
+
+Le coefficient de l’EMA est lié à une constante de temps. Avec une période d’échantillonnage $T_s$ :
+
+$$
+\tau \approx T_s\,\frac{1 - \alpha}{\alpha}
+$$
+
+À 10 Hz ($T_s$ = 0,1 s), α = 0,3 donne τ ≈ 0,23 s : lisse, mais assez rapide pour suivre un souffle de 5 secondes.
+
+```cpp
+// Médiane de 3 puis EMA — un réglage robuste par défaut pour capteurs lents
+float median3(float a, float b, float c) {
+  return max(min(a, b), min(max(a, b), c));
+}
+
+float filtered = 0;
+void onNewSample(float x0, float x1, float x2) {   // les trois dernières valeurs brutes
+  const float ALPHA = 0.3f;
+  float m = median3(x0, x1, x2);
+  filtered = ALPHA * m + (1 - ALPHA) * filtered;
+}
+```
+
+<Callout type="warning" title="Filtrer au bon endroit">
+Un filtre numérique ne supprime pas le repliement (leçon 4.3) et ne répare pas un écrêtage. Il sert à polir un signal que l’étage analogique livre déjà correctement.
+</Callout>
+
+## Étape 2 — Linéariser : des volts aux unités physiques
+
+La plupart des capteurs ne sont pas linéaires. Trois approches, de la plus physique à la plus empirique :
+
+1. **Modèle physique.** On utilise l’équation du capteur : Beta ou Steinhart–Hart pour une CTN, la loi puissance pour le MQ-3. Peu de paramètres, bonne extrapolation.
+2. **Table avec interpolation.** On stocke des points mesurés ou tirés de la fiche et on interpole linéairement entre eux. Convient à toute courbe, coûte de la mémoire.
+3. **Ajustement polynomial.** Un polynôme d’ordre 2 ou 3 sur la plage utile. Rapide à calculer, dangereux hors de la plage ajustée.
+
+```cpp
+// Interpolation linéaire dans une table (x croissants)
+float lut(float x, const float* xs, const float* ys, int n) {
+  if (x <= xs[0]) return ys[0];
+  for (int i = 1; i < n; i++)
+    if (x <= xs[i]) return ys[i-1] + (ys[i] - ys[i-1]) * (x - xs[i-1]) / (xs[i] - xs[i-1]);
+  return ys[n-1];
+}
+```
+
+## Étape 3 — Calibrer : supprimer les erreurs mesurables
+
+### Calibration en deux points (capteurs linéaires et le CAN lui-même)
+
+Mesurez deux références connues — une basse et une haute — et calculez gain et décalage :
+
+$$
+\text{gain} = \frac{Y_{haut} - Y_{bas}}{X_{haut} - X_{bas}}, \qquad \text{décalage} = Y_{bas} - \text{gain}\cdot X_{bas}
+$$
+
+Cela corrige d’un coup toute erreur linéaire de *toute la chaîne* (tolérance du pont, gain du CAN, décalage du capteur). C’est ainsi qu’on calibre un pont diviseur avec un multimètre, une entrée 4–20 mA avec un calibrateur de boucle, ou une cellule de charge avec deux masses.
+
+### Calibration par modèle (capteurs non linéaires)
+
+Quand on dispose d’un modèle, calibrer revient à **mesurer le paramètre qui varie d’une pièce à l’autre**. Pour le MQ-3, ce paramètre est R0.
+
+## Exemple complet : la courbe du MQ-3, de la fiche au firmware
+
+### 1. Relever des points sur la courbe de la fiche
+
+La figure de sensibilité trace Rs/R0 en fonction de la concentration sur des axes **log–log**, et la courbe de l’alcool est proche d’une droite. Une droite en log–log est une **loi puissance** :
+
+$$
+\log C = \log A + B\,\log\frac{R_s}{R_0} \quad\Longleftrightarrow\quad C = A\left(\frac{R_s}{R_0}\right)^{B}
+$$
+
+Relevez 4 à 6 points sur la courbe de l’alcool (concentration, Rs/R0). Par définition de R0, l’un d’eux est (0,4 mg/L ; 1,0).
+
+### 2. Ajuster A et B
+
+Une régression linéaire sur les logarithmes donne la pente B et l’ordonnée à l’origine log A :
+
+```python
+import numpy as np
+# (Rs/R0, mg/L) relevés sur la courbe de la fiche -- remplacez par VOS relevés
+ratio = np.array([2.3, 1.6, 1.0, 0.62, 0.42, 0.25])
+conc  = np.array([0.1, 0.2, 0.4, 0.8, 1.6, 4.0])
+B, logA = np.polyfit(np.log10(ratio), np.log10(conc), 1)
+print(f"A = {10**logA:.4f}, B = {B:.3f}")
+```
+
+Les valeurs très utilisées pour le MQ-3 sont A ≈ 0,4091 et B ≈ −1,497 ; votre ajustement doit en être proche. Remarquez qu’à Rs/R0 = 1 le modèle donne A ≈ 0,41 mg/L — cohérent avec la définition de R0 à 0,4 mg/L.
+
+### 3. De la tension à Rs — et pourquoi RL s’élimine
+
+D’après le pont du module, $R_s = R_L\,(V_{cc} - V_{AO}) / V_{AO}$. Comme le modèle n’utilise que le **rapport** Rs/R0, et que R0 est mesuré avec la même RL, la valeur de RL s’élimine : on peut calculer Rs « en unités de RL » sans connaître RL. (La leçon 4.5 explique pourquoi RL compte quand même pour la *sensibilité*.)
+
+### 4. Calibrer R0 en air propre
+
+La courbe de la fiche donne Rs/R0 ≈ 60 en air propre. Après la chauffe, dans une pièce aérée sans alcool à proximité :
+
+$$
+R_0 = \frac{\overline{R_s}_{\,air}}{60}
+$$
+
+Stockez R0 en mémoire non volatile (NVS via `Preferences`) pour qu’il survive aux coupures, et proposez une commande « recalibrer ».
+
+```cpp
+#include <Preferences.h>
+Preferences nvs;
+float r0 = -1;
+
+float rsFromMv(float mvAtPin) {                 // Rs en unités de RL
+  const float VCC = 5.0f, DIVIDER = 2.0f;        // 47k/47k -> x2
+  float v = constrain(mvAtPin * DIVIDER / 1000.0f, 0.02f, VCC - 0.02f);
+  return (VCC - v) / v;
+}
+
+float mgPerL(float rs) {
+  if (r0 <= 0) return NAN;
+  return 0.4091f * powf(rs / r0, -1.497f);
+}
+
+void calibrateCleanAir(float meanRsAir) {
+  r0 = meanRsAir / 60.0f;
+  nvs.begin("ethylo", false);
+  nvs.putFloat("r0", r0);
+  nvs.end();
+}
+```
+
+### 5. Connaître l’erreur restante
+
+| Source d’erreur | Supprimée par | Ce qui reste |
+| --- | --- | --- |
+| Gain/décalage du CAN | calibration eFuse (`analogReadMilliVolts`) | quelques % aux extrémités sur l’ESP32 d’origine |
+| Tolérance du pont, charge | R0 calibré pont branché | rien, si constante |
+| Dispersion de Rs entre pièces | calibration de R0 | rien aux conditions de calibration |
+| Température et humidité | — (ou compensation par BME280) | peut atteindre des dizaines de % |
+| Modèle de courbe | ajustement sur plusieurs points | dépend de la qualité de l’ajustement |
+| Vieillissement, contamination | recalibration périodique | dérive entre deux calibrations |
+
+<Callout type="key" title="Dites-le honnêtement">
+Un prototype MQ-3 calibré est excellent pour une **décision oui/non avec une marge**. Ce n’est pas un éthylomètre certifié : ceux-ci utilisent des capteurs électrochimiques (pile à combustible), un prélèvement contrôlé et une calibration traçable. Le dire en soutenance montre votre maturité d’ingénieur.
+</Callout>
+
+<Callout type="project" title="Dans notre projet">
+Rafale de 16 lectures en millivolts → médiane de 3 → EMA (α = 0,3) → Rs en unités de RL → Rs/R0 → loi puissance → maximum sur 5 s → comparaison à 0,25 mg/L. R0 est calibré automatiquement au premier démarrage après la chauffe et stocké en NVS.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Il vous faut un bruit ÷ 10. Combien d’échantillons moyennez-vous ?
+- Pourquoi un filtre médian convient-il mieux qu’une moyenne glissante à un système avec moteur ?
+- Votre ajustement donne B = −1,2. Le capteur est-il en panne, ou vos relevés de courbe imprécis ? Comment le vérifier ?
+
+<Refs lang="fr" ids={['mq3-hanwei', 'wiki-steinhart', 'esp-adc-blog', 'idf-adc-stable', 'adi-mt002']} />

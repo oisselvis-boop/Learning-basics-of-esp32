@@ -1,0 +1,159 @@
+---
+title: Le CAN — de la théorie à l’ESP32
+module: m4
+order: 4
+duration: 35
+summary: Échantillonnage, quantification et convertisseur à approximations successives en général — puis le vrai CAN de l’ESP32, avec ses atténuations, sa fenêtre précise, sa calibration et le code pour le lire en Arduino et en ESP-IDF.
+objectives:
+  - Calculer la résolution (LSB) et le rapport signal/bruit idéal d’un convertisseur N bits
+  - Expliquer le repliement et le rôle de l’échantillonneur-bloqueur
+  - Décrire la conversion d’un CAN SAR et pourquoi il exige une source « raide »
+  - Utiliser le CAN de l’ESP32 dans sa fenêtre précise, avec calibration
+  - Lire une tension avec analogReadMilliVolts() et avec le pilote oneshot d’ESP-IDF
+---
+import Callout from '@/components/Callout.astro';
+import Figure from '@/components/Figure.astro';
+import Video from '@/components/Video.astro';
+import Diagram from '@/components/Diagram.astro';
+import AdcWindow from '@/components/diagrams/AdcWindow.astro';
+import Refs from '@/components/Refs.astro';
+
+## Partie 1 — Tout CAN, en général
+
+Un convertisseur analogique-numérique fait deux choses : il **échantillonne** (regarde le signal à intervalles réguliers $t = k/f_s$) et il **quantifie** (arrondit chaque échantillon à l’un des $2^N$ niveaux).
+
+### Quantification et résolution
+
+Pour une pleine échelle $V_{FS}$ et $N$ bits, un pas — le *bit de poids faible*, LSB — vaut :
+
+$$
+\text{LSB} = \frac{V_{FS}}{2^N}
+$$
+
+Pour 12 bits sur environ 3,3 V, 1 LSB ≈ 0,8 mV. L’arrondi introduit une erreur d’au plus ±½ LSB, l’**erreur de quantification**. Pour un convertisseur idéal et une sinusoïde pleine échelle, cela donne un rapport signal/bruit de :
+
+$$
+\text{RSB}_{ideal} \approx 6{,}02\,N + 1{,}76\ \text{dB}
+$$
+
+Les convertisseurs réels ajoutent leur propre bruit, décalage, erreur de gain et non-linéarité ; les fabricants donnent donc un **ENOB** (nombre effectif de bits) inférieur à N. Un CAN 12 bits bon marché de microcontrôleur se comporte typiquement comme 9 à 10 bits utiles — d’où l’efficacité de la moyenne (leçon 4.6).
+
+### Échantillonnage et repliement
+
+Shannon et Nyquist nous disent qu’un signal doit être échantillonné à plus de deux fois sa plus haute fréquence : $f_s \gt 2 f_{max}$. Tout ce qui dépasse $f_s/2$ se replie dans la bande et devient indiscernable d’un vrai signal. Le tutoriel MT-002 d’Analog Devices (en références) l’explique mieux que n’importe quel manuel : lisez ses premières pages.
+
+### Le convertisseur à approximations successives (SAR)
+
+L’ESP32, comme la plupart des microcontrôleurs, utilise un CAN **SAR**. Il fonctionne comme une balance : un échantillonneur-bloqueur fige l’entrée, puis un CNA interne propose le bit de poids fort, un comparateur répond « trop haut / trop bas », et le registre garde ou rejette le bit — N comparaisons pour N bits.
+
+<Figure lang="fr" src="https://commons.wikimedia.org/wiki/Special:FilePath/SA_ADC_block_diagram.png?width=700" alt="Schéma bloc d’un CAN à approximations successives : échantillonneur-bloqueur, comparateur, registre SAR et CNA en boucle" caption="CAN à approximations successives : échantillonneur-bloqueur, comparateur, registre et CNA en boucle." credit="Wikimedia Commons — « SA ADC block diagram.png »" creditUrl="https://commons.wikimedia.org/wiki/File:SA_ADC_block_diagram.png" license="voir la page du fichier" width={520} />
+
+Deux conséquences pratiques :
+
+- Pendant la brève phase d’échantillonnage, la capacité interne doit se charger à la tension d’entrée. Une **source à forte impédance** n’y parvient pas à temps → lecture trop basse et dépendante du canal précédent. Remède : un suiveur, ou un condensateur externe (≈ 100 nF) sur la broche, qui sert de réservoir de charge.
+- La conversion repose sur une **tension de référence** interne. Toute erreur sur cette référence est une erreur de gain sur chaque lecture.
+
+<Video lang="fr" id="FvAHQ4epN8Q" title="ABCs of ADCs — What is an Analog to Digital Converter? (en anglais)" publisher="Microchip Technology" />
+
+## Partie 2 — Le CAN de l’ESP32, précisément
+
+L’ESP32 d’origine possède **deux CAN SAR 12 bits** :
+
+- **ADC1** sur les GPIO 32 à 39 — celui à utiliser ;
+- **ADC2** sur d’autres broches — **inutilisable quand le Wi-Fi fonctionne**, car le pilote Wi-Fi s’en sert. Comme notre éthylotest crée un point d’accès Wi-Fi, tout capteur analogique va sur ADC1. Les GPIO 34 à 39 sont des entrées seules sans pull-up interne, idéales pour l’analogique.
+
+### Tension de référence et atténuation
+
+En interne, le CAN mesure de 0 V à une référence d’environ 1,1 V. La documentation d’Espressif indique que cette référence vaut 1100 mV par conception mais varie d’environ 1000 à 1200 mV d’une puce à l’autre — d’où le besoin de calibration. Pour mesurer des tensions plus grandes, un **atténuateur** réduit l’entrée. Chaque réglage a une plage où le résultat est précis. Pour l’ESP32, ESP-IDF v4.4 donne ces plages conseillées :
+
+| Atténuation | Plage d’entrée conseillée (ESP32) |
+| --- | --- |
+| 0 dB | 100 – 950 mV |
+| 2,5 dB | 100 – 1250 mV |
+| 6 dB | 150 – 1750 mV |
+| **11 dB** (défaut Arduino) | **150 – 2450 mV** |
+
+<Diagram caption="La fenêtre précise de l’ESP32 à 11 dB, comparée à la plage de sortie de trois choix de conditionnement de ce module.">
+  <AdcWindow lang="fr" />
+</Diagram>
+
+Sous environ 150 mV le convertisseur lit 0 ; entre environ 2,45 V et 3,1 V il répond encore, mais avec une courbe moins précise ; au-delà il sature à 4095. Certains tutoriels annoncent une plage utilisable jusqu’à environ 3,1 V — utilisable, oui, mais **hors de la fenêtre conseillée par Espressif pour la précision**. Concevez votre conditionnement pour que la partie *importante* du signal (autour du seuil de décision) soit bien à l’intérieur de 150–2450 mV.
+
+<Callout type="key" title="Travaillez en millivolts, pas en comptes bruts">
+`analogRead()` renvoie des comptes bruts entachés des erreurs propres à la puce. `analogReadMilliVolts()` applique la calibration d’usine stockée dans les eFuses de la puce et renvoie des millivolts. Préférez toujours la seconde, puis appliquez votre propre calibration de capteur par-dessus.
+</Callout>
+
+### Lire le CAN avec le core Arduino
+
+```cpp
+const int PIN_SENSOR = 34;               // canal ADC1, broche en entrée seule
+
+void setup() {
+  Serial.begin(115200);
+  analogReadResolution(12);              // 0..4095 (défaut)
+  analogSetPinAttenuation(PIN_SENSOR, ADC_11db);  // précis ~150-2450 mV
+}
+
+void loop() {
+  uint32_t sum = 0;
+  for (int i = 0; i < 16; i++) sum += analogReadMilliVolts(PIN_SENSOR);
+  float mv = sum / 16.0f;                // suréchantillonnage : bruit / 4
+  Serial.printf("%.1f mV\n", mv);
+  delay(100);
+}
+```
+
+<Callout type="info" title="Arduino-ESP32 3.x">
+La version 3 du core Arduino est passée à ESP-IDF 5 et a supprimé certaines anciennes fonctions ADC encore utilisées dans de vieux tutoriels. `analogReadMilliVolts()` et `analogSetPinAttenuation()` restent ; si le compilateur se plaint d’une constante d’atténuation, vérifiez la version du core et le guide DeepBlueEmbedded en références.
+</Callout>
+
+### Lire le CAN avec ESP-IDF (pilote oneshot + calibration)
+
+La voie professionnelle (module 10) utilise le pilote natif. La même mesure :
+
+```c
+#include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+
+adc_oneshot_unit_handle_t adc1;
+adc_cali_handle_t cali;
+
+void adc_init(void) {
+    adc_oneshot_unit_init_cfg_t unit_cfg = { .unit_id = ADC_UNIT_1 };
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&unit_cfg, &adc1));
+
+    adc_oneshot_chan_cfg_t chan_cfg = { .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT };
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1, ADC_CHANNEL_6, &chan_cfg)); // GPIO 34
+
+    adc_cali_line_fitting_config_t cali_cfg = {   // l'ESP32 utilise le schéma « line fitting »
+        .unit_id = ADC_UNIT_1, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    ESP_ERROR_CHECK(adc_cali_create_scheme_line_fitting(&cali_cfg, &cali));
+}
+
+int adc_read_mv(void) {
+    int raw, mv;
+    ESP_ERROR_CHECK(adc_oneshot_read(adc1, ADC_CHANNEL_6, &raw));
+    ESP_ERROR_CHECK(adc_cali_raw_to_voltage(cali, raw, &mv));
+    return mv;
+}
+```
+
+Dans les versions récentes d’ESP-IDF, le réglage « 11 dB » s’appelle `ADC_ATTEN_DB_12` (même réglage matériel, nom corrigé).
+
+### Quelle précision, vraiment ?
+
+Les mesures d’Espressif (blog développeurs en références) montrent que l’ESP32 d’origine garde une erreur notable aux extrémités de sa plage même après calibration, tandis que les puces récentes (séries C, H2, P4) font mieux. Pour un éthylotest qui compare une valeur à un seuil après calibration de chaque capteur, l’ESP32 convient parfaitement. Pour un voltmètre ou une jauge de batterie à ±1 %, choisissez une puce plus récente ou un CAN externe.
+
+<Callout type="project" title="Dans notre projet">
+GPIO 34 sur ADC1, atténuation 11 dB, lectures en millivolts moyennées sur 16 échantillons, et un conditionnement qui place le signal autour du seuil de 0,25 mg/L près du **milieu** de 150–2450 mV. La leçon 4.5 choisit les résistances qui y parviennent.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Que vaut 1 LSB pour un convertisseur 10 bits sur 2,5 V ? Et le RSB idéal ?
+- Pourquoi le MQ-3 doit-il aller sur GPIO 34 plutôt que GPIO 4 dans un projet Wi-Fi ?
+- Votre lecture à 3,0 V en entrée est de 2,93 V. Le CAN est-il en panne ?
+
+<Refs lang="fr" ids={['yt-microchip-adc', 'ti-sar-video', 'adi-mt002', 'idf-adc-v44', 'idf-adc-stable', 'esp-adc-blog', 'rnt-adc', 'dbe-adc', 'rnt-idf-adc', 'esp-hdg']} />

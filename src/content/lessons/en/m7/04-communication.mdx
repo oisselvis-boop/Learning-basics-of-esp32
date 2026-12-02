@@ -1,0 +1,154 @@
+---
+title: Communication and synchronisation primitives
+module: m7
+order: 4
+duration: 50
+summary: Why shared variables break, then the FreeRTOS toolbox — queues, binary and counting semaphores, mutexes with priority inheritance, task notifications and event groups — with a decision table to pick the right one every time.
+objectives:
+  - Explain a race condition and why a shared variable is not enough
+  - Pass data between tasks with queues, by copy, with timeouts
+  - Use semaphores for signalling and mutexes for mutual exclusion
+  - Explain priority inversion and how priority inheritance bounds it
+  - Use task notifications and event groups where they fit best
+  - Choose the right primitive with a decision table
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import Video from '@/components/Video.astro';
+import PriorityInversion from '@/components/diagrams/PriorityInversion.astro';
+import Refs from '@/components/Refs.astro';
+
+## The problem: shared variables and race conditions
+
+`counter++` looks like one operation, but the CPU does three: *load* the value, *add* one, *store* it back. If a task is preempted between the load and the store, and another task increments the same variable meanwhile, one increment is lost. This is a **race condition**: the result depends on the exact timing of preemption. It may appear once a day and never in the lab.
+
+```cpp
+volatile uint32_t counter = 0;          // shared by two tasks: BUGGY
+void taskA(void*) { for (;;) { for (int i = 0; i < 1000000; i++) counter++; vTaskDelete(NULL); } }
+void taskB(void*) { for (;;) { for (int i = 0; i < 1000000; i++) counter++; vTaskDelete(NULL); } }
+// expected 2 000 000 — you will often get less (and on two cores, much less)
+```
+
+`volatile` does not fix it: it only stops the compiler from caching the value, it does not make the read-modify-write atomic. The FreeRTOS primitives below exist to make sharing safe.
+
+## Queues — pass data, by copy
+
+A **queue** is a FIFO of fixed-size items. Sending **copies** the item into the queue; receiving copies it out. The sender and receiver never touch the same memory, so no locking is needed. Both operations can **block with a timeout**: a receiver sleeps until data arrives; a sender sleeps while the queue is full.
+
+```cpp
+struct Event { EventType type; float value; };
+QueueHandle_t q = xQueueCreate(20, sizeof(Event));     // 20 items
+
+// producer
+Event ev = { EV_MEASURE, 1.23f };
+if (xQueueSend(q, &ev, pdMS_TO_TICKS(10)) != pdTRUE) { /* full: decide what to do */ }
+
+// consumer
+Event in;
+if (xQueueReceive(q, &in, portMAX_DELAY) == pdTRUE) { handle(in); }   // sleeps until data
+```
+
+Queues are the primary inter-task communication mechanism in FreeRTOS, and they also work from interrupts (`xQueueSendFromISR`, lesson 7.5).
+
+<Video lang="en" id="pHJ3lxOoWeI" title="Introduction to RTOS Part 5 — Queue" publisher="DigiKey · Shawn Hymel" />
+
+## Semaphores — signal that something happened
+
+A **binary semaphore** is a token: one side *gives* it (“the data is ready”, “the button was pressed”), the other *takes* it, blocking until it is available. A **counting semaphore** holds several tokens — useful to count events or manage N identical resources (for example 3 free buffers).
+
+```cpp
+SemaphoreHandle_t semReady = xSemaphoreCreateBinary();
+// signaller
+xSemaphoreGive(semReady);
+// waiter
+if (xSemaphoreTake(semReady, pdMS_TO_TICKS(1000)) == pdTRUE) { /* event happened */ }
+```
+
+<Video lang="en" id="5JcMtbA9QEE" title="Introduction to RTOS Part 7 — Semaphore" publisher="DigiKey · Shawn Hymel" />
+
+## Mutexes — protect a shared resource
+
+A **mutex** (mutual exclusion) protects a resource that must be used by one task at a time: an I²C bus, the serial port, a shared structure. The task that *takes* it must be the one that *gives* it back.
+
+```cpp
+SemaphoreHandle_t mtx = xSemaphoreCreateMutex();
+
+if (xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+  copy = shared;            // keep the critical section SHORT
+  xSemaphoreGive(mtx);
+}
+```
+
+### Priority inversion — and why a mutex is not just a binary semaphore
+
+Imagine three tasks, High, Medium and Low. Low takes a lock; High wakes up and blocks on that lock; then Medium (which does not need the lock) preempts Low. High now waits for Medium — for as long as Medium runs. Priorities are effectively inverted.
+
+<Diagram caption="Priority inversion with a plain binary semaphore: the medium task delays the high-priority task for an unbounded time.">
+  <PriorityInversion lang="en" />
+</Diagram>
+
+A FreeRTOS **mutex implements priority inheritance**: while Low holds a mutex that High is waiting for, Low temporarily runs at High's priority, so Medium cannot preempt it. Low finishes its short critical section, gives the mutex, drops back to its own priority, and High runs.
+
+<Diagram caption="With a mutex, priority inheritance bounds High's waiting time to Low's critical section.">
+  <PriorityInversion lang="en" inherit={true} />
+</Diagram>
+
+Mutex rules: never use one in an ISR; keep critical sections short; always take with a timeout; when you need several mutexes, always take them **in the same order** (lesson 7.6).
+
+<Video lang="en" id="I55auRpbiTs" title="Introduction to RTOS Part 6 — Mutex" publisher="DigiKey · Shawn Hymel" />
+
+## Task notifications — the lightweight option
+
+Each task has built-in **notification** values. Another task or an ISR can notify it directly — no separate object to create. FreeRTOS documents notifications as a faster, lighter alternative to binary and counting semaphores and, in some cases, queues. The limit: there is **one receiver** (the notified task).
+
+```cpp
+// sender: "beep for 150 ms"
+xTaskNotify(hAlarm, 150, eSetValueWithOverwrite);
+
+// receiver (alarm task), non-blocking check
+uint32_t ms;
+if (xTaskNotifyWait(0, 0xFFFFFFFF, &ms, 0) == pdTRUE) beepUntil = millis() + ms;
+```
+
+## Event groups — several conditions at once
+
+An **event group** is a set of bits. Tasks set or clear bits; other tasks read them or **wait for a combination** (any bit, or all bits). Ideal for broadcasting a *state* that several tasks need.
+
+```cpp
+#define BIT_AUTHORISED (1 << 0)
+#define BIT_MOTOR_ON   (1 << 2)
+EventGroupHandle_t eg = xEventGroupCreate();
+
+xEventGroupSetBits(eg, BIT_AUTHORISED);                 // decision task
+EventBits_t b = xEventGroupGetBits(eg);                 // motor task, every 20 ms
+bool run = (b & BIT_AUTHORISED) && (b & BIT_MOTOR_ON);
+// or block until BOTH bits are set:
+xEventGroupWaitBits(eg, BIT_AUTHORISED | BIT_MOTOR_ON, pdFALSE, pdTRUE, portMAX_DELAY);
+```
+
+## Which primitive? A decision table
+
+| You need to… | Use | Why |
+| --- | --- | --- |
+| Send **data** from producers to a consumer | **Queue** | copies data, buffers bursts, blocks with timeouts |
+| Say “**it happened**” to one specific task, fast | **Task notification** | no object, smallest and fastest |
+| Signal an event to whichever task waits | **Binary semaphore** | decoupled giver/taker |
+| Count events / manage N identical resources | **Counting semaphore** | holds N tokens |
+| Protect a **shared resource** | **Mutex** | ownership + priority inheritance |
+| Publish a **state** that several tasks read, or wait for a combination | **Event group** | bits, wait-any / wait-all |
+| Stream bytes (UART-like) from one writer to one reader | **Stream / message buffer** | efficient byte streams |
+| Share one 32-bit value with a single writer | `std::atomic` | lock-free on 32-bit aligned data |
+
+<Callout type="project" title="In our project">
+All inputs (measurements, buttons, web commands) → **one queue** to the decision task. The decision task publishes the state as **event-group bits** for the motor and alarm tasks, and a **snapshot under a mutex** for the web task. “Beep N ms” requests travel as **task notifications**. The motor speed is a `std::atomic<int>` with a single writer.
+</Callout>
+
+## Check yourself
+
+- Why does `volatile` not prevent the lost-increment bug?
+- Your sensor task and your web task both print with `Serial.printf()`. Output is garbled. Which primitive fixes it?
+- A task must react when *both* “Wi-Fi connected” and “time synchronised” are true. Which primitive?
+
+<Video lang="en" id="C2xKhxROmhA" title="Introduction to RTOS Part 11 — Priority Inversion" publisher="DigiKey · Shawn Hymel" />
+
+<Refs lang="en" ids={['aws-intertask', 'freertos-book', 'freertos-book-gh', 'wisc-queues', 'dk-rtos-series', 'hymel-code']} />

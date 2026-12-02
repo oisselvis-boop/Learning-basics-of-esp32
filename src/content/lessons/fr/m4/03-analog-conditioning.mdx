@@ -1,0 +1,129 @@
+---
+title: La boîte à outils du conditionnement analogique
+module: m4
+order: 3
+duration: 40
+summary: Cinq briques couvrent presque tous les étages d’entrée de capteurs — mise à l’échelle, suiveur, gain et décalage, filtrage, protection. Apprenez chacune avec sa formule, ses limites et une valeur prête à l’emploi.
+objectives:
+  - Concevoir un pont diviseur et prévoir l’erreur due à la charge
+  - Savoir quand un suiveur est nécessaire
+  - Projeter n’importe quelle plage de capteur sur celle du CAN avec une équation gain-décalage
+  - Dimensionner un filtre RC anti-repliement à partir de la fréquence d’échantillonnage
+  - Protéger une entrée du CAN contre les surtensions
+---
+import Callout from '@/components/Callout.astro';
+import Figure from '@/components/Figure.astro';
+import Video from '@/components/Video.astro';
+import Refs from '@/components/Refs.astro';
+import DividerCalc from '@/components/calc/DividerCalc.astro';
+import RCCalc from '@/components/calc/RCCalc.astro';
+
+## Le but du conditionnement
+
+Le CAN est un client exigeant. Il veut une tension qui reste **dans sa fenêtre précise**, qui vient d’une **impédance assez faible**, qui ne porte **aucun bruit au-delà de la moitié de la fréquence d’échantillonnage**, et qui **ne dépasse jamais l’alimentation**. Le conditionnement est l’art de lui livrer exactement cela. Cinq briques font presque tout le travail.
+
+## Brique 1 — Réduire l’échelle : le pont diviseur
+
+Quand la sortie du capteur dépasse la plage du CAN (un module 5 V qui alimente une puce 3,3 V), deux résistances la divisent :
+
+$$
+V_{out} = V_{in}\,\frac{R_2}{R_1 + R_2}
+$$
+
+<Figure lang="fr" src="https://upload.wikimedia.org/wikipedia/commons/8/8f/Voltage_divider.svg" alt="Schéma d’un pont diviseur à deux résistances : Vin aux bornes de R1 et R2 en série, Vout pris aux bornes de R2" caption="Le pont diviseur résistif. Vout est prise aux bornes de la résistance du bas." credit="Wikimedia Commons — « Voltage divider.svg »" creditUrl="https://commons.wikimedia.org/wiki/File:Voltage_divider.svg" license="voir la page du fichier" width={260} />
+
+La formule suppose deux choses souvent fausses :
+
+1. **La source est idéale** (résistance de sortie nulle). Une vraie sortie de capteur a une résistance de source Rs. Elle s’ajoute à R1, la sortie réelle est donc plus faible : $V_{out} = V_{in} R_2 / (R_s + R_1 + R_2)$.
+2. **Rien ne charge la sortie.** L’étage suivant (CAN, ampli-op) consomme du courant. Vu de cet étage, le pont se comporte comme une source de résistance $R_1 \parallel R_2$.
+
+<Callout type="key" title="La règle des 10×">
+La résistance qu’un étage présente au précédent doit être **au moins 10 fois** la résistance de sortie du précédent : l’erreur de charge vaut environ $R_{source} / (R_{source} + R_{charge})$, soit ≈ 9 % pour un rapport de 10 et ≈ 1 % pour un rapport de 100. Si ce n’est pas possible, insérez un suiveur (brique 2) — ou intégrez la charge au calcul et à la calibration, comme nous le ferons pour le MQ-3.
+</Callout>
+
+Essayez : réglez la résistance de sortie du capteur à 1 kΩ puis à 100 kΩ, et observez l’erreur.
+
+<DividerCalc lang="fr" vin={5} r1={10} r2={10} rs={1} />
+
+## Brique 2 — Le suiveur de tension
+
+Un ampli-op monté en **suiveur** (sortie reliée à l’entrée inverseuse) recopie sa tension d’entrée sans presque rien y prélever, avec une impédance de sortie très faible. C’est le remède pour :
+
+- un capteur à forte impédance qu’un pont ou le CAN chargerait ;
+- un CAN dont la capacité d’échantillonnage a besoin d’une source rapide et « raide ».
+
+Sur un système 3,3 V, choisissez un ampli-op **rail-à-rail en entrée et en sortie** prévu pour une alimentation unique (par exemple la famille MCP6002) ; sinon la sortie ne peut approcher ni 0 V ni 3,3 V.
+
+## Brique 3 — Gain et décalage
+
+Quand le signal est trop *petit* (un pont de 0–50 mV) ou *décalé* (un signal de 1–2 V), on veut projeter la plage utile du capteur $[V_{s,min}, V_{s,max}]$ sur la fenêtre du CAN $[V_{a,min}, V_{a,max}]$. C’est une droite :
+
+$$
+V_{adc} = G\,V_s + V_{off}, \qquad G = \frac{V_{a,max} - V_{a,min}}{V_{s,max} - V_{s,min}}, \qquad V_{off} = V_{a,min} - G\,V_{s,min}
+$$
+
+- $G \lt 1$ et $V_{off} = 0$ → un pont diviseur suffit.
+- $G \gt 1$ → un **amplificateur non inverseur**, de gain $G = 1 + R_f / R_g$.
+- $V_{off} \ne 0$ → ajoutez une tension de référence (sommateur, ou référence côté masse de l’amplificateur).
+- Un signal **différentiel** posé sur une tension de mode commun (pont de Wheatstone) → un **amplificateur d’instrumentation**.
+
+<Figure lang="fr" src="https://commons.wikimedia.org/wiki/Special:FilePath/Operational_amplifier_noninverting.svg?width=500" alt="Amplificateur non inverseur : entrée sur la broche +, résistance de contre-réaction de la sortie vers la broche −, résistance de gain de la broche − vers la masse" caption="Amplificateur non inverseur : gain 1 + Rf/Rg, impédance d’entrée très élevée." credit="Wikimedia Commons — « Operational amplifier noninverting.svg » (Ong saluri)" creditUrl="https://commons.wikimedia.org/wiki/File:Operational_amplifier_noninverting.svg" license="CC BY-SA" width={300} />
+
+<Figure lang="fr" src="https://commons.wikimedia.org/wiki/Special:FilePath/Op-Amp_Instrumentation_Amplifier.svg?width=700" alt="Schéma d’un amplificateur d’instrumentation à trois ampli-op" caption="L’amplificateur d’instrumentation à trois ampli-op, utilisé pour les ponts et autres petits signaux différentiels." credit="Wikimedia Commons — « Op-Amp Instrumentation Amplifier.svg »" creditUrl="https://commons.wikimedia.org/wiki/File:Op-Amp_Instrumentation_Amplifier.svg" license="voir la page du fichier" width={460} />
+
+<Video lang="fr" id="VtxFtzWlTgg" title="Tutorial: Op-amp circuit for force sensor signal conditioning (en anglais)" publisher="Applied Science" />
+
+## Brique 4 — Filtrage : le passe-bas RC et l’anti-repliement
+
+Un système échantillonné ne distingue pas un signal de fréquence $f$ d’un signal de fréquence $f_s - f$ : tout ce qui dépasse la moitié de la fréquence d’échantillonnage ($f_s/2$, la **fréquence de Nyquist**) se *replie* dans la bande utile. C’est le **repliement de spectre**, et aucun filtre numérique ne peut l’annuler. Le remède est un filtre passe-bas analogique **avant** le CAN.
+
+Le plus simple tient en une résistance et un condensateur :
+
+$$
+f_c = \frac{1}{2\pi R C}, \qquad \tau = R C
+$$
+
+<Figure lang="fr" src="https://commons.wikimedia.org/wiki/Special:FilePath/1st_Order_Lowpass_Filter_RC.svg?width=500" alt="Filtre passe-bas RC du premier ordre : résistance série, condensateur vers la masse, sortie aux bornes du condensateur" caption="Un filtre passe-bas RC du premier ordre." credit="Wikimedia Commons — « 1st Order Lowpass Filter RC.svg »" creditUrl="https://commons.wikimedia.org/wiki/File:1st_Order_Lowpass_Filter_RC.svg" license="voir la page du fichier" width={340} />
+
+Règles de conception :
+
+- Placez $f_c$ **au-dessus** de la variation la plus rapide qui vous intéresse (le signal passe) et **en dessous** de $f_s/2$ (le bruit ne se replie pas).
+- Un filtre du premier ordre n’atténue que de 20 dB par décade : si le bruit est fort, échantillonnez plus vite et moyennez (suréchantillonnage, leçon 4.6), ou passez au second ordre.
+- Après un échelon, la sortie met environ $\tau \ln(2^N)$ pour se stabiliser à 1 LSB près d’un convertisseur N bits — 8,3 τ pour 12 bits.
+- Le condensateur sert aussi de **réservoir de charge** pour la capacité d’échantillonnage du CAN : c’est pourquoi Espressif et de nombreux tutoriels recommandent un condensateur céramique (autour de 100 nF) au plus près de la broche.
+
+<RCCalc lang="fr" r={23.5} c={1000} fs={50} />
+
+## Brique 5 — Protection
+
+Une broche de CAN meurt vite au-dessus de son alimentation. Assurance bon marché :
+
+- une **résistance série** (1–10 kΩ) limite le courant en cas de surtension — elle forme aussi le R du filtre RC ;
+- des **diodes d’écrêtage** (Schottky vers 3,3 V et vers GND) ou une **diode TVS** pour les entrées reliées à de longs câbles ;
+- un pont dimensionné pour que même la sortie *maximale absolue* du capteur reste sous 3,3 V.
+
+<Callout type="warning" title="Ne vous fiez jamais à « ça ne dépassera jamais »">
+Un module alimenté en 5 V peut sortir 5 V le jour où le capteur est débranché ou en court-circuit. Dimensionnez la protection pour le cas de défaut, pas pour le cas normal.
+</Callout>
+
+## Choisir les briques : guide rapide
+
+| Votre capteur donne… | Briques nécessaires en général |
+| --- | --- |
+| 0–5 V d’un module à faible impédance | Pont diviseur (+ filtre RC) |
+| 0–5 V d’une source à forte impédance | Pont à grandes résistances *et* suiveur, ou calibration de la charge |
+| Une résistance (CTN, MQ-x, LDR) | Pont avec une résistance fixe bien choisie, filtre RC |
+| 0–50 mV différentiel (pont) | Amplificateur d’instrumentation, filtre |
+| 4–20 mA | Shunt, résistance série + écrêtage, filtre |
+| Un mot I²C / SPI | Rien de tout cela — vérifiez niveaux logiques et pull-up |
+
+<Callout type="project" title="Dans notre projet">
+Le module MQ-3 sort 0–5 V depuis une source dont la résistance dépend de RL et de Rs. Il nous faut la **brique 1** (pont pour entrer dans la fenêtre du CAN), la **brique 4** (filtre RC, qui alimente aussi le CAN) et la **brique 5** (le pont lui-même protège la broche). Le besoin de la **brique 2** dépend de la RL que vous avez mesurée : la leçon 4.5 tranche avec des chiffres.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Un signal industriel 0–10 V doit être lu dans la fenêtre 150–2450 mV. Calculez G et V_off.
+- Pourquoi un filtre RC placé *après* le CAN (dans le firmware) n’empêche-t-il pas le repliement ?
+
+<Refs lang="fr" ids={['wiki-divider', 'sparkfun-dividers', 'circuitlab-noninv', 'aac-lowpass', 'adi-mt002', 'ti-cookbook', 'yt-applied-science-opamp']} />

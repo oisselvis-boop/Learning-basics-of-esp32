@@ -1,0 +1,44 @@
+---
+import type { Lang } from '@/i18n/ui';
+interface Props { lang: Lang; highlight?: number; }
+const { lang, highlight = -1 } = Astro.props;
+const steps = {
+  en: [
+    ['Physical quantity', 'alcohol, temperature,', 'pressure, current…'],
+    ['Transducer', 'converts it to an', 'electrical change'],
+    ['Analog conditioning', 'scale · buffer · amplify', 'filter · protect'],
+    ['ADC', 'samples & quantises', '12 bits on the ESP32'],
+    ['Digital processing', 'average · filter ·', 'linearise · calibrate'],
+    ['Decision / output', 'threshold, display,', 'control, transmit'],
+  ],
+  fr: [
+    ['Grandeur physique', 'alcool, température,', 'pression, courant…'],
+    ['Transducteur', 'la convertit en une', 'variation électrique'],
+    ['Conditionnement', 'échelle · suiveur · gain', 'filtrage · protection'],
+    ['CAN (ADC)', 'échantillonne, quantifie', '12 bits sur l’ESP32'],
+    ['Traitement numérique', 'moyenne · filtre ·', 'linéarise · calibre'],
+    ['Décision / sortie', 'seuil, affichage,', 'commande, transmission'],
+  ],
+}[lang];
+const W = 121, gap = 12, x0 = 6;
+---
+<svg viewBox="0 0 800 150" role="img" aria-label={steps.map((s) => s[0]).join(' → ')} font-family="Inter, system-ui, sans-serif">
+  <defs>
+    <marker id="ch-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8a94a6" /></marker>
+  </defs>
+  {steps.map((s, i) => {
+    const x = x0 + i * (W + gap);
+    const hi = i === highlight;
+    return (
+      <g>
+        <rect x={x} y="28" width={W} height="94" rx="12" fill={hi ? '#e8eefd' : '#fff'} stroke={hi ? '#2453d6' : '#c9d1de'} stroke-width={hi ? 2.5 : 1.3} />
+        <circle cx={x + 18} cy="28" r="11" fill={hi ? '#2453d6' : '#18202f'} />
+        <text x={x + 18} y="32" text-anchor="middle" font-size="11" fill="#fff" font-weight="700">{i + 1}</text>
+        <text x={x + W / 2} y="62" text-anchor="middle" font-size="11.5" font-weight="700" fill="#18202f">{s[0]}</text>
+        <text x={x + W / 2} y="84" text-anchor="middle" font-size="10.5" fill="#5d6778">{s[1]}</text>
+        <text x={x + W / 2} y="99" text-anchor="middle" font-size="10.5" fill="#5d6778">{s[2]}</text>
+        {i < steps.length - 1 && <line x1={x + W + 1} y1="75" x2={x + W + gap} y2="75" stroke="#8a94a6" stroke-width="1.5" marker-end="url(#ch-arr)" />}
+      </g>
+    );
+  })}
+</svg>

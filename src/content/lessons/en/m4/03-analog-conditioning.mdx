@@ -1,0 +1,129 @@
+---
+title: The analog conditioning toolbox
+module: m4
+order: 3
+duration: 40
+summary: Five building blocks cover almost every sensor front-end — scaling, buffering, gain and offset, filtering, protection. Learn each one with its formula, its limits and a ready-to-use value.
+objectives:
+  - Design a voltage divider and predict the error caused by loading
+  - Know when a buffer (voltage follower) is necessary
+  - Map any sensor range onto the ADC range with a gain-and-offset equation
+  - Size an RC anti-aliasing filter from the sampling rate
+  - Protect an ADC input against over-voltage
+---
+import Callout from '@/components/Callout.astro';
+import Figure from '@/components/Figure.astro';
+import Video from '@/components/Video.astro';
+import Refs from '@/components/Refs.astro';
+import DividerCalc from '@/components/calc/DividerCalc.astro';
+import RCCalc from '@/components/calc/RCCalc.astro';
+
+## The goal of conditioning
+
+The ADC is a demanding customer. It wants a voltage that stays **inside its accurate window**, comes from a **low enough impedance**, carries **no noise above half the sampling rate**, and **never exceeds the supply**. Conditioning is the art of delivering exactly that. Five blocks do almost all the work.
+
+## Block 1 — Scaling down: the voltage divider
+
+When the sensor output is larger than the ADC range (a 5 V module feeding a 3.3 V chip), two resistors divide it:
+
+$$
+V_{out} = V_{in}\,\frac{R_2}{R_1 + R_2}
+$$
+
+<Figure lang="en" src="https://upload.wikimedia.org/wikipedia/commons/8/8f/Voltage_divider.svg" alt="Schematic of a two-resistor voltage divider: Vin across R1 and R2 in series, Vout taken across R2" caption="The resistive divider. Vout is taken across the bottom resistor." credit="Wikimedia Commons — “Voltage divider.svg”" creditUrl="https://commons.wikimedia.org/wiki/File:Voltage_divider.svg" license="see file page" width={260} />
+
+The formula assumes two things that are often false:
+
+1. **The source is ideal** (zero output resistance). A real sensor output has a source resistance Rs. It adds to R1, so the real output is lower: $V_{out} = V_{in} R_2 / (R_s + R_1 + R_2)$.
+2. **Nothing loads the output.** The next stage (ADC, op-amp) draws current. Seen from that stage, the divider behaves like a source of resistance $R_1 \parallel R_2$.
+
+<Callout type="key" title="The 10× rule of thumb">
+The resistance a stage presents to the previous one should be **at least 10 times** the previous stage's output resistance: the loading error is about $R_{source} / (R_{source} + R_{load})$, i.e. ≈ 9 % for a ratio of 10 and ≈ 1 % for a ratio of 100. If you cannot respect it, insert a buffer (block 2) — or include the loading in the calculation and in the calibration, as we will do for the MQ-3.
+</Callout>
+
+Try it: set the sensor output resistance to 1 kΩ, then to 100 kΩ, and watch the error.
+
+<DividerCalc lang="en" vin={5} r1={10} r2={10} rs={1} />
+
+## Block 2 — Buffering: the voltage follower
+
+An op-amp connected as a **follower** (output tied to the inverting input) copies its input voltage while drawing almost no current from it and offering a very low output impedance. It is the cure for:
+
+- a high-impedance sensor that a divider or the ADC would load;
+- an ADC whose sampling capacitor needs a fast, stiff source.
+
+On a 3.3 V system choose a **rail-to-rail input and output** op-amp specified for single-supply operation (for example the MCP6002 family), otherwise the output cannot approach 0 V or 3.3 V.
+
+## Block 3 — Gain and offset
+
+When the signal is too *small* (a 0–50 mV bridge) or *offset* (a 1–2 V signal), we want to map the useful sensor range $[V_{s,min}, V_{s,max}]$ onto the ADC window $[V_{a,min}, V_{a,max}]$. That is a straight line:
+
+$$
+V_{adc} = G\,V_s + V_{off}, \qquad G = \frac{V_{a,max} - V_{a,min}}{V_{s,max} - V_{s,min}}, \qquad V_{off} = V_{a,min} - G\,V_{s,min}
+$$
+
+- $G \lt 1$ and $V_{off} = 0$ → a divider is enough.
+- $G \gt 1$ → a **non-inverting amplifier**, whose gain is $G = 1 + R_f / R_g$.
+- $V_{off} \ne 0$ → add a reference voltage (summing amplifier or a reference on the amplifier's ground side).
+- A **differential** signal sitting on a common-mode voltage (Wheatstone bridge) → an **instrumentation amplifier**.
+
+<Figure lang="en" src="https://commons.wikimedia.org/wiki/Special:FilePath/Operational_amplifier_noninverting.svg?width=500" alt="Op-amp non-inverting amplifier: input on the + pin, feedback resistor from output to the − pin, gain resistor from − pin to ground" caption="Non-inverting amplifier: gain 1 + Rf/Rg, very high input impedance." credit="Wikimedia Commons — “Operational amplifier noninverting.svg” (Ong saluri)" creditUrl="https://commons.wikimedia.org/wiki/File:Operational_amplifier_noninverting.svg" license="CC BY-SA" width={300} />
+
+<Figure lang="en" src="https://commons.wikimedia.org/wiki/Special:FilePath/Op-Amp_Instrumentation_Amplifier.svg?width=700" alt="Three op-amp instrumentation amplifier schematic" caption="The three-op-amp instrumentation amplifier, used for bridges and other small differential signals." credit="Wikimedia Commons — “Op-Amp Instrumentation Amplifier.svg”" creditUrl="https://commons.wikimedia.org/wiki/File:Op-Amp_Instrumentation_Amplifier.svg" license="see file page" width={460} />
+
+<Video lang="en" id="VtxFtzWlTgg" title="Tutorial: Op-amp circuit for force sensor signal conditioning" publisher="Applied Science" />
+
+## Block 4 — Filtering: the RC low-pass and anti-aliasing
+
+A sampled system cannot distinguish a signal at frequency $f$ from one at $f_s - f$: anything above half the sampling rate ($f_s/2$, the **Nyquist frequency**) *folds back* into the band of interest. This is **aliasing**, and no digital filter can undo it. The cure is an analog low-pass filter **before** the ADC.
+
+The simplest is one resistor and one capacitor:
+
+$$
+f_c = \frac{1}{2\pi R C}, \qquad \tau = R C
+$$
+
+<Figure lang="en" src="https://commons.wikimedia.org/wiki/Special:FilePath/1st_Order_Lowpass_Filter_RC.svg?width=500" alt="First-order RC low-pass filter: series resistor, capacitor to ground, output across the capacitor" caption="A first-order RC low-pass filter." credit="Wikimedia Commons — “1st Order Lowpass Filter RC.svg”" creditUrl="https://commons.wikimedia.org/wiki/File:1st_Order_Lowpass_Filter_RC.svg" license="see file page" width={340} />
+
+Design rules:
+
+- Put $f_c$ **above** the fastest change you care about (so the signal passes) and **below** $f_s/2$ (so noise does not alias).
+- A first-order filter only attenuates 20 dB per decade: if noise is strong, sample faster and average (oversampling, lesson 4.6), or use a second-order filter.
+- After a step, the output needs about $\tau \ln(2^N)$ to settle within 1 LSB of an N-bit converter — 8.3 τ for 12 bits.
+- The capacitor also acts as a **charge reservoir** for the ADC's sampling capacitor, which is why Espressif and many tutorials recommend a ceramic capacitor (around 100 nF) right at the ADC pin.
+
+<RCCalc lang="en" r={23.5} c={1000} fs={50} />
+
+## Block 5 — Protection
+
+An ADC pin dies quickly above its supply. Cheap insurance:
+
+- a **series resistor** (1–10 kΩ) limits the current if the input is over-driven — it also forms the R of your RC filter;
+- **clamp diodes** (Schottky to 3.3 V and to GND) or a **TVS diode** for inputs connected to long cables;
+- a divider sized so that even the sensor's *absolute maximum* output stays below 3.3 V.
+
+<Callout type="warning" title="Never trust “it will never exceed”">
+A module powered at 5 V can output 5 V the day the sensor is disconnected or shorted. Size the protection for the fault case, not the normal case.
+</Callout>
+
+## Choosing blocks: a quick decision guide
+
+| Your sensor gives… | Blocks you typically need |
+| --- | --- |
+| 0–5 V from a low-impedance module | Divider (+ RC filter) |
+| 0–5 V from a high-impedance source | Divider with large resistors *and* a buffer, or calibrate the loading |
+| Resistance (NTC, MQ-x, LDR) | Divider with a well-chosen fixed resistor, RC filter |
+| 0–50 mV differential (bridge) | Instrumentation amplifier, filter |
+| 4–20 mA | Shunt resistor, series resistor + clamp, filter |
+| I²C / SPI word | None of the above — check logic levels and pull-ups |
+
+<Callout type="project" title="In our project">
+The MQ-3 module gives 0–5 V from a source whose resistance depends on RL and Rs. We will need **block 1** (divider to fit the ADC window), **block 4** (RC filter, which also feeds the ADC), and **block 5** (the divider itself keeps the pin safe). Whether we need **block 2** depends on the RL you measured — lesson 4.5 decides with numbers.
+</Callout>
+
+## Check yourself
+
+- A 0–10 V industrial signal must be read in the 150–2450 mV window. Compute G and V_off.
+- Why does an RC filter placed *after* the ADC (in firmware) not prevent aliasing?
+
+<Refs lang="en" ids={['wiki-divider', 'sparkfun-dividers', 'circuitlab-noninv', 'aac-lowpass', 'adi-mt002', 'ti-cookbook', 'yt-applied-science-opamp']} />

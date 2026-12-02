@@ -1,0 +1,26 @@
+---
+import type { Lang } from '@/i18n/ui';
+interface Props { lang: Lang; inherit?: boolean; }
+const { lang, inherit = false } = Astro.props;
+const L = {
+  en: { H: 'High', M: 'Medium', Lo: 'Low', take: 'L takes the mutex', wait: 'H blocks on the mutex', pre: 'M preempts L — H waits for M!', inh: 'L inherits H’s priority', give: 'L gives the mutex → H runs', t1: 'Without priority inheritance (binary semaphore)', t2: 'With priority inheritance (mutex)' },
+  fr: { H: 'Haute', M: 'Moyenne', Lo: 'Basse', take: 'L prend le mutex', wait: 'H se bloque sur le mutex', pre: 'M préempte L — H attend M !', inh: 'L hérite de la priorité de H', give: 'L rend le mutex → H tourne', t1: 'Sans héritage de priorité (sémaphore binaire)', t2: 'Avec héritage de priorité (mutex)' },
+}[lang];
+const X = (t: number) => 90 + t * 34;
+const y = { H: 50, M: 90, Lo: 130 } as const;
+const segs: [keyof typeof y, number, number, string][] = inherit
+  ? [['Lo', 0, 3, '#6b3fd4'], ['H', 3, 4, '#12805c'], ['Lo', 4, 7, '#a8680b'], ['H', 7, 12, '#12805c'], ['M', 12, 18, '#2453d6'], ['Lo', 18, 20, '#6b3fd4']]
+  : [['Lo', 0, 3, '#6b3fd4'], ['H', 3, 4, '#12805c'], ['Lo', 4, 5, '#6b3fd4'], ['M', 5, 14, '#2453d6'], ['Lo', 14, 16, '#6b3fd4'], ['H', 16, 20, '#12805c']];
+---
+<svg viewBox="0 0 800 210" role="img" aria-label={inherit ? L.t2 : L.t1} font-family="Inter, system-ui, sans-serif" font-size="11.5">
+  <text x="10" y="20" font-weight="700" font-size="13" fill={inherit ? '#12805c' : '#b42332'}>{inherit ? L.t2 : L.t1}</text>
+  {(Object.keys(y) as (keyof typeof y)[]).map((k) => (
+    <g><text x="10" y={y[k] + 4} font-weight="600" fill="#18202f">{(L as any)[k]}</text><line x1={X(0)} y1={y[k]} x2={X(20)} y2={y[k]} stroke="#e2e7ef" /></g>
+  ))}
+  {segs.map(([r, a, b, c]) => <rect x={X(a)} y={y[r] - 9} width={X(b) - X(a)} height="18" rx="3" fill={c} />)}
+  <text x={X(0)} y="165" fill="#6b3fd4">▲ {L.take}</text>
+  <text x={X(3)} y="182" fill="#12805c">▲ {L.wait}</text>
+  {inherit
+    ? <><text x={X(4)} y="199" fill="#a8680b">▲ {L.inh}</text><text x={X(7)} y="165" fill="#12805c">▲ {L.give}</text></>
+    : <text x={X(5)} y="199" fill="#b42332" font-weight="600">▲ {L.pre}</text>}
+</svg>

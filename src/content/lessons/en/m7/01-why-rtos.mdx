@@ -1,0 +1,81 @@
+---
+title: From super-loop to RTOS — what “real-time” really means
+module: m7
+order: 1
+duration: 25
+summary: Real-time means predictable, not fast. See where a super-loop breaks down, what a real-time kernel adds and what it costs, and why every ESP32 Arduino sketch already runs on FreeRTOS.
+objectives:
+  - Define real-time, deadline, latency and jitter; distinguish hard and soft real time
+  - Explain the structural limit of a super-loop
+  - List what an RTOS provides and what it costs
+  - Decide when an RTOS is worth it
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import Video from '@/components/Video.astro';
+import SuperloopVsRtos from '@/components/diagrams/SuperloopVsRtos.astro';
+import Refs from '@/components/Refs.astro';
+
+## Real-time is about deadlines, not speed
+
+A system is **real-time** when the correctness of a result depends not only on its value but also on **when** it is produced. A brake command that arrives after the wall is correct and useless.
+
+| Term | Meaning | Example |
+| --- | --- | --- |
+| **Deadline** | Latest acceptable time for a response | the motor ramp must be updated every 20 ms |
+| **Latency** | Time between an event and the start of the response | button press → buzzer |
+| **Jitter** | Variation of that latency or of a period | the 100 ms sensor period sometimes taking 130 ms |
+| **Hard real time** | Missing a deadline is a failure | airbag, motor current limit, anti-lock braking |
+| **Soft real time** | Missing a deadline degrades quality | a web page that refreshes late, audio glitches |
+
+An RTOS does not make the processor faster. It makes the **worst case predictable**: the most urgent work always gets the CPU first, within a bounded delay.
+
+## Where the super-loop breaks
+
+Module 6 built the breathalyzer as a super-loop: read the sensor, update the state machine, drive the motor, serve the web page — round and round. It works, but its timing is **coupled**: each step waits for all the others.
+
+<Diagram caption="Left: in a super-loop one slow step (serving a web page) delays every other step. Right: under an RTOS the scheduler always runs the most urgent ready task.">
+  <SuperloopVsRtos lang="en" />
+</Diagram>
+
+If sending the web page takes 300 ms, the motor ramp is not updated for 300 ms and the 100 ms sensor period jumps to 400 ms. You can fight this with discipline (splitting slow work into small non-blocking pieces), but every new feature threatens every existing deadline.
+
+## What an RTOS gives you
+
+- **Tasks** — independent functions, each with its own stack and priority, written as if they had the CPU to themselves.
+- **A preemptive scheduler** — the highest-priority task that is ready runs; a more urgent task interrupts a less urgent one immediately.
+- **Timing services** — sleep for a duration, wake up periodically without drift, software timers.
+- **Safe communication** — queues, semaphores, mutexes, notifications, event groups, designed to work between tasks and from interrupts.
+
+## What it costs
+
+- **RAM**: each task needs its own stack (hundreds to thousands of bytes) and a control block.
+- **New bug classes**: race conditions, deadlock, starvation, priority inversion (lesson 7.6).
+- **Design effort**: priorities, task boundaries and communication must be thought through — which is also a benefit, because it forces a clear architecture.
+
+## When is an RTOS worth it?
+
+| Situation | Super-loop | RTOS |
+| --- | --- | --- |
+| One or two simple activities, all fast | ✓ simplest | overkill |
+| Mixed urgencies (control loop + networking) | fragile | ✓ |
+| Blocking libraries (Wi-Fi, HTTP, file system) | painful | ✓ |
+| Several people developing separate features | conflicts | ✓ clear boundaries |
+| Very small MCU (2 KB RAM) | ✓ | often impossible |
+
+<Callout type="key" title="You are already using FreeRTOS">
+On the ESP32, the Arduino core is built on ESP-IDF, and ESP-IDF is built on FreeRTOS. Before `setup()` runs, the system has already started the scheduler, created the Wi-Fi and system tasks on core 0, and created a task called `loopTask` on core 1 that calls `setup()` once and then `loop()` forever. Unlike vanilla FreeRTOS, you never call `vTaskStartScheduler()` yourself — ESP-IDF starts it automatically.
+</Callout>
+
+<Video lang="en" id="F321087yYy4" title="Introduction to RTOS Part 1 — What is a Real-Time Operating System (RTOS)?" publisher="DigiKey · Shawn Hymel" />
+
+<Callout type="project" title="In our project">
+Deadlines of the breathalyzer: motor ramp every **20 ms** (safety: a progressive stop must never stall), sensor every **100 ms** (a 5 s blow must be sampled regularly), alarm patterns every **50 ms**, web page **best effort**. These different urgencies are exactly what an RTOS is for.
+</Callout>
+
+## Check yourself
+
+- Classify as hard or soft real time: a pacemaker, a weather station uploading every 10 minutes, the breathalyzer's progressive stop.
+- Why does making the processor twice as fast not fix the super-loop's coupling problem in general?
+
+<Refs lang="en" ids={['wiki-rtos', 'dk-what-is-rtos', 'dk-rtos-series', 'idf-freertos']} />

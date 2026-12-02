@@ -1,0 +1,117 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { t, langs, type Lang } from '@/i18n/ui';
+import { modules, learnPoints } from '@/data/course';
+import { getLessons, progressId, url } from '@/lib/paths';
+import ChainDiagram from '@/components/diagrams/ChainDiagram.astro';
+
+export function getStaticPaths() {
+  return langs.map((lang) => ({ params: { lang } }));
+}
+const lang = Astro.params.lang as Lang;
+const allLessons = await getLessons(lang);
+const available = modules.filter((m) => m.status === 'available');
+const minutes = allLessons.reduce((s, l) => s + l.data.duration, 0);
+const byModule = (slug: string) => allLessons.filter((l) => l.data.module === slug);
+const first = available[0];
+---
+<BaseLayout lang={lang} active="course">
+  <section class="hero">
+    <div class="container hero-grid">
+      <div>
+        <span class="badge badge-blue">{t(lang, 'hero.kicker')}</span>
+        <h1>{t(lang, 'hero.title')}</h1>
+        <p class="lead">{t(lang, 'hero.lead')}</p>
+        <div class="cta">
+          <a class="btn btn-primary" href={url(`${lang}/modules/${first.slug}/`)}>{t(lang, 'hero.cta.start')} →</a>
+          <a class="btn btn-ghost" href="#syllabus">{t(lang, 'hero.cta.syllabus')}</a>
+        </div>
+      </div>
+      <div class="stats card">
+        <div><strong>{modules.length}</strong><span>{t(lang, 'stats.modules')}</span></div>
+        <div><strong>{available.length}</strong><span>{t(lang, 'stats.available')}</span></div>
+        <div><strong>{Math.round(minutes / 60)}+</strong><span>{t(lang, 'stats.hours')}</span></div>
+        <div><strong>{available.filter((m) => m.hasQuiz).length}</strong><span>{t(lang, 'stats.quizzes')}</span></div>
+      </div>
+    </div>
+    <div class="container chain card"><ChainDiagram lang={lang} /></div>
+  </section>
+
+  <section class="container learn">
+    <h2>{t(lang, 'learn.title')}</h2>
+    <ul class="learn-grid">
+      {learnPoints[lang].map((p) => <li><span aria-hidden="true">✓</span>{p}</li>)}
+    </ul>
+  </section>
+
+  <section class="container" id="syllabus">
+    <h2>{t(lang, 'syllabus.title')}</h2>
+    <p class="muted">{t(lang, 'syllabus.sub')}</p>
+    <ol class="modules">
+      {modules.map((m) => {
+        const ls = byModule(m.slug);
+        const ids = ls.map(progressId).join(',');
+        const mins = ls.reduce((s, l) => s + l.data.duration, 0);
+        return (
+          <li class:list={['module card', m.status]}>
+            <div class="icon" aria-hidden="true">{m.icon}</div>
+            <div class="body">
+              <div class="row">
+                <span class="num">{lang === 'fr' ? 'Module' : 'Module'} {m.number}</span>
+                {m.status === 'available'
+                  ? <span class="badge badge-ok">{t(lang, 'module.available')}</span>
+                  : <span class="badge badge-soon">{t(lang, 'module.soon')}</span>}
+                {m.status === 'available' && <span class="meta">{ls.length} {t(lang, 'module.lessons')} · {mins} {t(lang, 'module.minutes')}</span>}
+              </div>
+              <h3>{m.status === 'available' ? <a href={url(`${lang}/modules/${m.slug}/`)}>{m.title[lang]}</a> : m.title[lang]}</h3>
+              <p>{m.description[lang]}</p>
+              {m.status === 'soon' && m.outline && (
+                <p class="outline"><strong>{t(lang, 'module.outline')}:</strong> {m.outline[lang].join(' · ')}</p>
+              )}
+              {m.status === 'available' && (
+                <div class="mod-progress" data-progress-ids={ids} data-progress-quiz={m.hasQuiz ? m.slug : undefined}>
+                  <div class="progress-label"><span>{t(lang, 'module.progress')}</span><span data-progress-pct>0 %</span></div>
+                  <div class="progress"><span></span></div>
+                </div>
+              )}
+            </div>
+            {m.status === 'available' && <a class="btn btn-primary go" href={url(`${lang}/modules/${m.slug}/`)}>{t(lang, 'module.start')} →</a>}
+          </li>
+        );
+      })}
+    </ol>
+  </section>
+</BaseLayout>
+
+<style>
+  .hero { background: linear-gradient(180deg, #fff 0%, var(--surface) 100%); border-bottom: 1px solid var(--line); padding: 3.2rem 0 2.4rem; }
+  .hero-grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 2.5rem; align-items: center; }
+  @media (max-width: 900px) { .hero-grid { grid-template-columns: 1fr; } }
+  .lead { font-size: 1.1rem; color: var(--ink-2); max-width: 62ch; }
+  .cta { display: flex; gap: .8rem; flex-wrap: wrap; margin-top: 1.4rem; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); overflow: hidden; }
+  .stats div { background: #fff; padding: 1.3rem; display: flex; flex-direction: column; }
+  .stats strong { font-size: 2rem; color: var(--primary); line-height: 1.1; }
+  .stats span { color: var(--muted); font-size: .9rem; }
+  .chain { margin-top: 2rem; padding: 1rem; overflow-x: auto; }
+  .chain :global(svg) { min-width: 640px; width: 100%; height: auto; display: block; }
+  .learn-grid { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: .8rem 2rem; }
+  .learn-grid li { display: flex; gap: .7rem; align-items: flex-start; }
+  .learn-grid span { color: var(--success); font-weight: 800; }
+  .muted { color: var(--muted); }
+  .modules { list-style: none; padding: 0; display: grid; gap: 1rem; }
+  .module { display: grid; grid-template-columns: 64px 1fr auto; gap: 1.2rem; padding: 1.3rem 1.4rem; align-items: start; }
+  @media (max-width: 760px) { .module { grid-template-columns: 1fr; } .module .icon { display: none; } }
+  .module.soon { box-shadow: none; background: #fbfcfe; }
+  .module .icon { width: 64px; height: 64px; border-radius: 16px; display: grid; place-items: center; font-size: 1.8rem; background: var(--primary-soft); color: var(--primary); }
+  .module.soon .icon { background: #eef0f4; color: var(--muted); }
+  .module h3 { margin: .35rem 0 .3rem; }
+  .module h3 a { color: var(--ink); }
+  .module p { margin: 0 0 .6rem; color: var(--ink-2); }
+  .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+  .num { font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .meta { font-size: .85rem; color: var(--muted); }
+  .outline { font-size: .9rem; }
+  .mod-progress { max-width: 420px; margin-top: .6rem; }
+  .go { align-self: center; white-space: nowrap; }
+</style>

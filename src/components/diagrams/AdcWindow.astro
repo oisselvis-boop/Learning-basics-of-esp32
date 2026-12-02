@@ -1,0 +1,36 @@
+---
+import type { Lang } from '@/i18n/ui';
+interface Props { lang: Lang; }
+const { lang } = Astro.props;
+const L = {
+  en: { title: 'ESP32 ADC1, 11 dB attenuation', dead: 'reads 0', good: 'accurate window 150–2450 mV', nl: 'non-linear', clip: 'clipped', a: 'Divider 10k / 20k: 0–3.33 V', b: 'Divider 10k / 10k: 0–2.50 V', c: 'NTC example: 0.74–2.44 V' },
+  fr: { title: 'ADC1 de l’ESP32, atténuation 11 dB', dead: 'lit 0', good: 'fenêtre précise 150–2450 mV', nl: 'non linéaire', clip: 'écrêté', a: 'Pont 10k / 20k : 0–3,33 V', b: 'Pont 10k / 10k : 0–2,50 V', c: 'Exemple CTN : 0,74–2,44 V' },
+}[lang];
+const X = (v: number) => 40 + (v / 3.4) * 720;
+---
+<svg viewBox="0 0 800 230" role="img" aria-label={L.title} font-family="Inter, system-ui, sans-serif" font-size="11.5">
+  <text x="40" y="22" font-weight="700" font-size="13" fill="#18202f">{L.title}</text>
+  <rect x={X(0)} y="36" width={X(0.15) - X(0)} height="34" fill="#fbe9eb" />
+  <rect x={X(0.15)} y="36" width={X(2.45) - X(0.15)} height="34" fill="#e3f5ee" />
+  <rect x={X(2.45)} y="36" width={X(3.1) - X(2.45)} height="34" fill="#fdf3e2" />
+  <rect x={X(3.1)} y="36" width={X(3.4) - X(3.1)} height="34" fill="#fbe9eb" />
+  <text x={(X(0.15) + X(2.45)) / 2} y="58" text-anchor="middle" fill="#12805c" font-weight="700">{L.good}</text>
+  <text x={(X(2.45) + X(3.1)) / 2} y="58" text-anchor="middle" fill="#a8680b">{L.nl}</text>
+  <text x={X(0.075)} y="84" text-anchor="middle" fill="#b42332" font-size="10">{L.dead}</text>
+  <text x={(X(3.1) + X(3.4)) / 2} y="58" text-anchor="middle" fill="#b42332" font-size="10">{L.clip}</text>
+  {[0, 0.5, 1, 1.5, 2, 2.5, 3, 3.3].map((v) => (
+    <g><line x1={X(v)} y1="70" x2={X(v)} y2="76" stroke="#5d6778" /><text x={X(v)} y="98" text-anchor="middle" fill="#5d6778">{v.toFixed(1)} V</text></g>
+  ))}
+  <g>
+    <rect x={X(0)} y="116" width={X(3.33) - X(0)} height="16" rx="8" fill="#a8680b" opacity=".8" />
+    <text x={X(0) + 8} y="128" fill="#fff" font-weight="600">{L.a}</text>
+  </g>
+  <g>
+    <rect x={X(0)} y="148" width={X(2.5) - X(0)} height="16" rx="8" fill="#12805c" opacity=".85" />
+    <text x={X(0) + 8} y="160" fill="#fff" font-weight="600">{L.b}</text>
+  </g>
+  <g>
+    <rect x={X(0.74)} y="180" width={X(2.44) - X(0.74)} height="16" rx="8" fill="#2453d6" opacity=".85" />
+    <text x={X(0.74) + 8} y="192" fill="#fff" font-weight="600">{L.c}</text>
+  </g>
+</svg>

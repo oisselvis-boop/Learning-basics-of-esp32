@@ -1,0 +1,94 @@
+---
+title: La chaîne de mesure
+module: m4
+order: 1
+duration: 25
+summary: Tout produit embarqué qui mesure quelque chose suit la même chaîne à six maillons. Apprenez ces maillons, le vocabulaire des ingénieurs pour les spécifier, et la règle selon laquelle une erreur ne se corrige jamais en aval.
+objectives:
+  - Nommer les six maillons d’une chaîne de mesure et le rôle de chacun
+  - Projeter des produits très différents (thermostat, boucle industrielle, éthylotest) sur la même chaîne
+  - Utiliser avec précision le vocabulaire d’une spécification de mesure
+  - Expliquer pourquoi l’étage analogique compte plus que le filtre logiciel
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import ChainDiagram from '@/components/diagrams/ChainDiagram.astro';
+import Refs from '@/components/Refs.astro';
+
+## Pourquoi commencer ici ?
+
+Tout produit embarqué qui *mesure* — un thermostat, un compteur intelligent, un capteur de pression sur un pipeline, un glucomètre, notre éthylotest connecté — résout le même problème : une **grandeur physique** doit devenir un **nombre auquel le firmware peut se fier**, et ce nombre doit mener à une **décision**. Les ingénieurs appellent ce chemin la *chaîne de mesure* (ou chaîne d’acquisition).
+
+Si vous comprenez la chaîne en général, chaque nouveau capteur devient une variation d’un thème connu. C’est l’approche de tout ce module : principe général → notre éthylotest → autres projets.
+
+<Diagram caption="Les six maillons de toute chaîne de mesure. La leçon 4.3 traite le maillon 3, la leçon 4.4 le maillon 4, la leçon 4.6 le maillon 5.">
+  <ChainDiagram lang="fr" highlight={2} />
+</Diagram>
+
+## Les six maillons
+
+1. **Grandeur physique (le mesurande).** Ce que l’on veut réellement connaître : la concentration d’alcool dans l’air expiré, une température, une pression, un courant.
+2. **Transducteur.** Convertit la grandeur en une variation électrique : une résistance qui varie (thermistance, capteur de gaz MQ-3, jauge de contrainte), une tension (thermocouple, capteur à effet Hall), un courant (transmetteur 4–20 mA) ou un mot numérique (capteurs avec convertisseur intégré).
+3. **Conditionnement analogique.** Adapte cette variation à ce qu’attend le convertisseur : changer l’échelle, décaler le niveau, augmenter l’impédance, amplifier un signal minuscule, supprimer le bruit, protéger l’entrée.
+4. **Convertisseur analogique-numérique (CAN, ou ADC).** Prélève des échantillons à intervalles réguliers et transforme chacun en entier (12 bits sur l’ESP32 : de 0 à 4095).
+5. **Traitement numérique.** Moyenne, filtre, supprime les pics, reconvertit l’entier en unités physiques (linéarisation) et corrige les erreurs connues (calibration).
+6. **Décision ou sortie.** Compare à un seuil, affiche, commande un actionneur, transmet à un téléphone ou à un serveur.
+
+<Callout type="key" title="La règle d’or">
+Une erreur introduite à un maillon **ne peut pas être réparée par un maillon suivant**. Un signal écrêté avant le CAN est perdu à jamais ; un repliement créé par l’échantillonnage ne se filtre pas après coup ; un capteur jamais calibré donne un nombre précis mais faux. C’est pourquoi le conditionnement et le dimensionnement (maillons 2 à 4) occupent l’essentiel de ce module.
+</Callout>
+
+## Une chaîne, plusieurs produits
+
+| Maillon | Thermostat d’ambiance | Boucle de pression industrielle | Séchoir solaire | **Notre éthylotest** |
+| --- | --- | --- | --- | --- |
+| Mesurande | Température de l’air | Pression 0–10 bar | Température de la chambre 20–80 °C | Alcool dans le souffle, 0–1 mg/L |
+| Transducteur | Thermistance CTN | Transmetteur de pression | Thermistance CTN | Capteur à oxyde d’étain MQ-3 |
+| Sortie électrique | Résistance | Courant 4–20 mA | Résistance | Résistance → tension sur AO (0–5 V) |
+| Conditionnement | Pont diviseur | Résistance de shunt + protection | Pont dimensionné pour la linéarité | Pont 5 V → plage du CAN, filtre RC |
+| CAN | CAN du microcontrôleur | CAN du µC ou ΔΣ 24 bits | CAN de l’ESP32 | ADC1 de l’ESP32, GPIO 34 |
+| Traitement | Équation Beta | Mise à l’échelle linéaire, détection de défaut | Beta / Steinhart–Hart | Moyenne, EMA, loi puissance, calibration de R0 |
+| Décision | Chauffage marche/arrêt | Alarme, supervision | Commande ventilateur / chauffage | Autoriser le démarrage ou bloquer la roue |
+
+La *structure* ne change jamais — seuls les composants et les chiffres changent. La leçon 4.5 dimensionne ces quatre chaînes avec une seule méthode.
+
+## Le vocabulaire d’une spécification de mesure
+
+Un ingénieur ne dit pas « le capteur est bon ». Il dit *ce qui* est bon, avec des chiffres. Apprenez ces termes avec précision : ils apparaissent dans chaque fiche technique et chaque revue de conception.
+
+| Terme | Signification | Exemple éthylotest |
+| --- | --- | --- |
+| **Étendue** (plage) | Valeurs minimale et maximale à mesurer | 0 à 1 mg/L d’alcool dans l’air expiré |
+| **Résolution** | Plus petite variation que le système peut *afficher* | environ 0,001 mg/L après le CAN (leçon 4.5) |
+| **Exactitude** | Proximité du résultat avec la vraie valeur | dominée par le MQ-3, la température et l’humidité : quelques dizaines de % sans calibration |
+| **Fidélité** (répétabilité) | Proximité des résultats répétés entre eux | mesurée en soufflant 10 fois le même échantillon |
+| **Sensibilité** | Variation de sortie par unité de variation d’entrée | volts par mg/L au seuil de décision |
+| **Linéarité** | Écart de la courbe de transfert à une droite | fortement non linéaire : une loi puissance |
+| **Décalage et dérive** | Sortie à entrée nulle ; sa lente variation dans le temps et avec la température | la valeur en air propre varie avec la température, l’humidité et le vieillissement |
+| **Temps de réponse** | Temps pour atteindre une fraction donnée de la valeur finale | quelques secondes — c’est le capteur, pas l’électronique, qui est lent |
+| **Bruit** | Fluctuation aléatoire superposée au signal | réduit par moyenne et filtrage |
+
+<Callout type="warning" title="La résolution n’est pas l’exactitude">
+Un CAN 12 bits affiche 4096 niveaux : il est tentant d’annoncer « une précision de 0,001 mg/L ». Ce n’est que la résolution. Si le capteur dérive de 20 % avec l’humidité, l’*exactitude* est de 20 %, quel que soit le nombre de chiffres à l’écran. Donnez toujours les deux — et l’exactitude honnêtement.
+</Callout>
+
+## Où porter l’effort
+
+Les débutants passent leur temps sur le filtre logiciel. Les ingénieurs expérimentés le passent sur la moitié gauche de la chaîne, parce que :
+
+- le transducteur fixe la meilleure exactitude que l’on pourra jamais atteindre ;
+- le conditionnement décide si le CAN voit un signal propre et bien mis à l’échelle, ou un signal bruité et écrêté ;
+- les limites du CAN lui-même (plage, non-linéarité, échantillonnage) doivent être respectées *dans le matériel*.
+
+Le firmware n’a alors plus qu’à polir un signal déjà bon.
+
+<Callout type="project" title="Dans notre projet">
+La chaîne de l’éthylotest : souffle → MQ-3 (résistance) → résistance de charge du module (tension sur AO, 0–5 V) → pont diviseur et filtre RC → ADC1 de l’ESP32 sur GPIO 34 → moyenne, filtre EMA, conversion par loi puissance et calibration de R0 → seuil à 0,25 mg/L → autoriser le démarrage ou bloquer la roue. Chaque leçon du module dimensionne l’un de ces maillons.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Dessinez la chaîne d’un objet que vous possédez (capteur de luminosité d’un téléphone, balance de cuisine…). Quel maillon est le moins exact ?
+- Pourquoi un meilleur filtre logiciel ne corrigerait-il pas un signal qui atteint 3,3 V sur la broche du CAN ?
+
+<Refs lang="fr" ids={['sparkfun-dividers', 'adi-mt002', 'ti-cookbook']} />

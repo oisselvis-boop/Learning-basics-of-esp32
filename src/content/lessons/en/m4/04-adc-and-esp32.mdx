@@ -1,0 +1,159 @@
+---
+title: The ADC — from theory to the ESP32
+module: m4
+order: 4
+duration: 35
+summary: Sampling, quantisation and the successive-approximation converter in general — then the real ESP32 ADC with its attenuation settings, accurate window, calibration and the code to read it in Arduino and in ESP-IDF.
+objectives:
+  - Compute the resolution (LSB) and ideal SNR of an N-bit converter
+  - Explain aliasing and the role of the sample-and-hold
+  - Describe how a SAR ADC converts and why it needs a stiff source
+  - Use the ESP32 ADC inside its accurate window, with calibration
+  - Read a voltage with analogReadMilliVolts() and with the ESP-IDF oneshot driver
+---
+import Callout from '@/components/Callout.astro';
+import Figure from '@/components/Figure.astro';
+import Video from '@/components/Video.astro';
+import Diagram from '@/components/Diagram.astro';
+import AdcWindow from '@/components/diagrams/AdcWindow.astro';
+import Refs from '@/components/Refs.astro';
+
+## Part 1 — Any ADC, in general
+
+An analog-to-digital converter does two things: it **samples** (looks at the signal at regular instants $t = k/f_s$) and it **quantises** (rounds each sample to one of $2^N$ levels).
+
+### Quantisation and resolution
+
+With a full-scale range $V_{FS}$ and $N$ bits, one step — the *least significant bit* — is:
+
+$$
+\text{LSB} = \frac{V_{FS}}{2^N}
+$$
+
+For 12 bits over about 3.3 V, 1 LSB ≈ 0.8 mV. Rounding introduces an error of at most ±½ LSB, the **quantisation error**. For an ideal converter and a full-scale sine wave this gives a signal-to-noise ratio of:
+
+$$
+\text{SNR}_{ideal} \approx 6.02\,N + 1.76\ \text{dB}
+$$
+
+Real converters add their own noise, offset, gain error and non-linearity, so manufacturers quote an **ENOB** (effective number of bits) lower than N. A cheap 12-bit microcontroller ADC typically behaves like 9–10 useful bits — which is why averaging (lesson 4.6) is so effective.
+
+### Sampling and aliasing
+
+Shannon and Nyquist tell us that a signal must be sampled at more than twice its highest frequency: $f_s \gt 2 f_{max}$. Anything above $f_s/2$ folds back into the band and becomes indistinguishable from a real signal. The Analog Devices tutorial MT-002 (in the references) explains this better than any textbook — read its first pages.
+
+### The successive-approximation (SAR) converter
+
+The ESP32, like most microcontrollers, uses a **SAR** ADC. It works like a balance scale: a sample-and-hold capacitor freezes the input, then an internal DAC proposes the most significant bit, a comparator says “too high / too low”, and the register keeps or drops the bit — N comparisons for N bits.
+
+<Figure lang="en" src="https://commons.wikimedia.org/wiki/Special:FilePath/SA_ADC_block_diagram.png?width=700" alt="Block diagram of a successive approximation ADC: sample-and-hold, comparator, SAR register and DAC in a loop" caption="Successive-approximation ADC: sample-and-hold, comparator, register and DAC in a loop." credit="Wikimedia Commons — “SA ADC block diagram.png”" creditUrl="https://commons.wikimedia.org/wiki/File:SA_ADC_block_diagram.png" license="see file page" width={520} />
+
+Two practical consequences:
+
+- During the brief sampling phase the internal capacitor must charge to the input voltage. A **high-impedance source** cannot charge it in time → the reading is low and depends on the previous channel. Fix: a buffer, or an external capacitor (≈ 100 nF) at the pin acting as a charge reservoir.
+- The conversion relies on an internal **reference voltage**. Any error in that reference is a gain error on every reading.
+
+<Video lang="en" id="FvAHQ4epN8Q" title="ABCs of ADCs — What is an Analog to Digital Converter?" publisher="Microchip Technology" />
+
+## Part 2 — The ESP32 ADC, specifically
+
+The original ESP32 has **two 12-bit SAR ADCs**:
+
+- **ADC1** on GPIO 32–39 — the one to use;
+- **ADC2** on other pins — **not usable while Wi-Fi is running**, because the Wi-Fi driver uses it. Since our breathalyzer runs a Wi-Fi access point, every analog sensor goes on ADC1. GPIO 34–39 are input-only pins without internal pull-ups, which makes them ideal analog inputs.
+
+### Reference voltage and attenuation
+
+Internally the ADC measures from 0 V to a reference of about 1.1 V. Espressif's documentation states that this reference is 1100 mV by design but varies from about 1000 to 1200 mV from chip to chip — hence the need for calibration. To measure larger voltages, an **attenuator** scales the input down. Each setting has a range where the result is accurate. For the ESP32, ESP-IDF v4.4 gives these suggested ranges:
+
+| Attenuation | Suggested input range (ESP32) |
+| --- | --- |
+| 0 dB | 100 – 950 mV |
+| 2.5 dB | 100 – 1250 mV |
+| 6 dB | 150 – 1750 mV |
+| **11 dB** (Arduino default) | **150 – 2450 mV** |
+
+<Diagram caption="The ESP32's accurate window at 11 dB, compared with the output range of three conditioning choices from this module.">
+  <AdcWindow lang="en" />
+</Diagram>
+
+Below about 150 mV the converter reads 0; between roughly 2.45 V and 3.1 V it still answers, but with a curved, less accurate response; above it saturates at 4095. Some tutorials quote a usable range up to about 3.1 V — usable, yes, but **outside the window Espressif recommends for accuracy**. Design your conditioning so the *important* part of the signal (around your decision threshold) sits comfortably inside 150–2450 mV.
+
+<Callout type="key" title="Use millivolts, not raw counts">
+`analogRead()` returns raw counts with the chip's individual errors. `analogReadMilliVolts()` applies the factory calibration stored in the chip's eFuses and returns millivolts. Always prefer the latter, then apply your own sensor calibration on top.
+</Callout>
+
+### Reading the ADC with the Arduino core
+
+```cpp
+const int PIN_SENSOR = 34;               // ADC1 channel, input-only pin
+
+void setup() {
+  Serial.begin(115200);
+  analogReadResolution(12);              // 0..4095 (default)
+  analogSetPinAttenuation(PIN_SENSOR, ADC_11db);  // ~150-2450 mV accurate
+}
+
+void loop() {
+  uint32_t sum = 0;
+  for (int i = 0; i < 16; i++) sum += analogReadMilliVolts(PIN_SENSOR);
+  float mv = sum / 16.0f;                // oversampling: noise / 4
+  Serial.printf("%.1f mV\n", mv);
+  delay(100);
+}
+```
+
+<Callout type="info" title="Arduino-ESP32 3.x">
+Version 3 of the Arduino core moved to ESP-IDF 5 and removed some older ADC functions still used in old tutorials. `analogReadMilliVolts()` and `analogSetPinAttenuation()` remain; if your compiler complains about an attenuation constant, check the core version and the DeepBlueEmbedded guide in the references.
+</Callout>
+
+### Reading the ADC with ESP-IDF (oneshot driver + calibration)
+
+The professional path (Module 10) uses the native driver. The same measurement:
+
+```c
+#include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+
+adc_oneshot_unit_handle_t adc1;
+adc_cali_handle_t cali;
+
+void adc_init(void) {
+    adc_oneshot_unit_init_cfg_t unit_cfg = { .unit_id = ADC_UNIT_1 };
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&unit_cfg, &adc1));
+
+    adc_oneshot_chan_cfg_t chan_cfg = { .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT };
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1, ADC_CHANNEL_6, &chan_cfg)); // GPIO 34
+
+    adc_cali_line_fitting_config_t cali_cfg = {   // ESP32 uses the line-fitting scheme
+        .unit_id = ADC_UNIT_1, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    ESP_ERROR_CHECK(adc_cali_create_scheme_line_fitting(&cali_cfg, &cali));
+}
+
+int adc_read_mv(void) {
+    int raw, mv;
+    ESP_ERROR_CHECK(adc_oneshot_read(adc1, ADC_CHANNEL_6, &raw));
+    ESP_ERROR_CHECK(adc_cali_raw_to_voltage(cali, raw, &mv));
+    return mv;
+}
+```
+
+In recent ESP-IDF versions the “11 dB” setting is named `ADC_ATTEN_DB_12` (same hardware setting, corrected name).
+
+### How accurate is it, really?
+
+Espressif's own measurements (developer blog in the references) show that the original ESP32 has noticeable error at the ends of its range even after calibration, while newer chips (C-series, H2, P4) do better. For a breathalyzer that compares a value to a threshold after a per-sensor calibration, the ESP32 is perfectly adequate. For a voltmeter or a battery gauge with ±1 % accuracy, choose a newer chip or an external ADC.
+
+<Callout type="project" title="In our project">
+GPIO 34 on ADC1, attenuation 11 dB, readings in millivolts averaged over 16 samples, and conditioning that keeps the signal around the 0.25 mg/L threshold near the **middle** of 150–2450 mV. Lesson 4.5 picks the resistor values that achieve this.
+</Callout>
+
+## Check yourself
+
+- What is 1 LSB for a 10-bit converter on a 2.5 V range? The ideal SNR?
+- Why must the MQ-3 go on GPIO 34 rather than GPIO 4 in a Wi-Fi project?
+- Your reading at 3.0 V input is 2.93 V. Is the ADC broken?
+
+<Refs lang="en" ids={['yt-microchip-adc', 'ti-sar-video', 'adi-mt002', 'idf-adc-v44', 'idf-adc-stable', 'esp-adc-blog', 'rnt-adc', 'dbe-adc', 'rnt-idf-adc', 'esp-hdg']} />

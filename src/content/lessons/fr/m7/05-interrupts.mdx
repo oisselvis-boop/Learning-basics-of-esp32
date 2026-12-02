@@ -1,0 +1,99 @@
+---
+title: Interruptions et traitement différé
+module: m7
+order: 5
+duration: 30
+summary: Les interruptions passent au-dessus de toutes les tâches. Apprenez les règles des ISR sous FreeRTOS, l’API FromISR et portYIELD_FROM_ISR, le motif d’interruption différée, et les sections critiques sur une puce double cœur.
+objectives:
+  - Situer les interruptions par rapport aux priorités des tâches
+  - N’utiliser que des fonctions FromISR dans une ISR et demander correctement un changement de contexte
+  - Mettre en œuvre le motif d’interruption différée avec une notification ou une file
+  - Protéger des données partagées avec une ISR par une section critique compatible double cœur
+---
+import Callout from '@/components/Callout.astro';
+import Video from '@/components/Video.astro';
+import Refs from '@/components/Refs.astro';
+
+## Les interruptions passent au-dessus de toutes les tâches
+
+Une interruption matérielle suspend ce qui s’exécute — même la tâche la plus prioritaire — et lance une **routine de service d’interruption (ISR)**. Dans la plupart des RTOS, dont FreeRTOS, les interruptions se comportent donc comme si elles avaient une priorité supérieure à toutes les tâches. C’est puissant (latence minimale) et dangereux (une ISR longue retarde tout, y compris l’ordonnanceur).
+
+## Les règles d’une ISR sous FreeRTOS
+
+1. **Être courte.** Noter l’événement, le transmettre, revenir. Aucun traitement.
+2. **Ne jamais bloquer.** Pas de `vTaskDelay`, pas d’attente sur une file, pas de `Serial.print`, pas de `malloc`.
+3. **N’utiliser que l’API `…FromISR()`** (`xQueueSendFromISR`, `xSemaphoreGiveFromISR`, `vTaskNotifyGiveFromISR`, `xEventGroupSetBitsFromISR`). Les fonctions normales peuvent tenter de bloquer ou de réordonnancer et corrompre le noyau.
+4. **Demander un changement de contexte** si l’ISR a réveillé une tâche plus importante que celle interrompue : passez un drapeau `BaseType_t` à l’appel FromISR et terminez par `portYIELD_FROM_ISR(drapeau)`. Sinon la tâche réveillée attend le prochain tick.
+5. Sur l’ESP32, marquez les ISR **`IRAM_ATTR`** pour qu’elles soient en RAM et puissent s’exécuter pendant que la flash est occupée.
+
+## Le motif d’interruption différée
+
+L’ISR ne fait que signaler ; une **tâche de traitement** (généralement prioritaire) fait le vrai travail, avec accès à toute l’API.
+
+```cpp
+TaskHandle_t hButton;
+
+void IRAM_ATTR isrButton() {
+  BaseType_t woken = pdFALSE;
+  vTaskNotifyGiveFromISR(hButton, &woken);   // « un appui de plus »
+  portYIELD_FROM_ISR(woken);                 // bascule tout de suite si hButton est plus urgente
+}
+
+void taskButton(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   // dort jusqu'à la notification
+    vTaskDelay(pdMS_TO_TICKS(30));             // anti-rebond dans la TÂCHE, pas dans l'ISR
+    if (digitalRead(4) == LOW) startTest();    // toute l'API est disponible ici
+  }
+}
+
+void setup() {
+  pinMode(4, INPUT_PULLUP);
+  xTaskCreatePinnedToCore(taskButton, "button", 2048, NULL, 3, &hButton, 1);
+  attachInterrupt(digitalPinToInterrupt(4), isrButton, FALLING);
+}
+```
+
+Quand l’événement transporte des **données** (quel bouton, un horodatage, un octet reçu), envoyez-les plutôt par une file avec `xQueueSendFromISR()` — c’est ce que fait notre étude de cas, pour que boutons et commandes web arrivent par la même file.
+
+<Callout type="tip" title="Où faire l’anti-rebond">
+Un anti-rebond par délai dans une ISR est interdit. Soit vous ignorez dans l’ISR les fronts trop rapprochés (simple comparaison d’horodatage), soit vous faites l’anti-rebond dans la tâche de traitement comme ci-dessus.
+</Callout>
+
+## Partager des données avec une ISR : les sections critiques
+
+Une file ou une notification est la solution la plus propre. Si vous devez partager une petite variable avec une ISR, protégez les accès par une **section critique**, qui désactive les interruptions sur le cœur courant. Sur l’ESP32 double cœur, une section critique a aussi besoin d’un **spinlock** pour que l’autre cœur ne puisse pas y entrer en même temps :
+
+```cpp
+portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+volatile uint32_t pulses = 0;
+
+void IRAM_ATTR isrPulse() {
+  portENTER_CRITICAL_ISR(&mux);
+  pulses++;
+  portEXIT_CRITICAL_ISR(&mux);
+}
+
+uint32_t readAndClear() {             // appelée depuis une tâche
+  portENTER_CRITICAL(&mux);
+  uint32_t n = pulses; pulses = 0;
+  portEXIT_CRITICAL(&mux);
+  return n;
+}
+```
+
+Limitez les sections critiques à quelques instructions : les interruptions sont bloquées tant que vous êtes dedans.
+
+<Video lang="fr" id="qsflCf6ahXU" title="Introduction to RTOS Part 9 — Hardware Interrupts (en anglais)" publisher="DigiKey · Shawn Hymel" />
+
+<Callout type="project" title="Dans notre projet">
+Les deux boutons déclenchent des ISR sur front descendant (`FALLING`) qui rejettent les fronts espacés de moins de 200 ms et déposent `EV_BTN_TEST` / `EV_BTN_MOTOR` avec `xQueueSendFromISR()`, puis appellent `portYIELD_FROM_ISR()`. C’est la tâche de décision — pas l’ISR — qui décide si un test peut démarrer.
+</Callout>
+
+## Vérifiez vos acquis
+
+- Pourquoi `Serial.println()` est-il interdit dans une ISR ?
+- Que se passe-t-il si vous oubliez `portYIELD_FROM_ISR()` ? L’événement est-il perdu ?
+- Pourquoi un simple « désactiver les interruptions » ne protège-t-il pas une variable sur un ESP32 double cœur ?
+
+<Refs lang="fr" ids={['freertos-book', 'dk-rtos-series', 'idf-smp', 'hymel-code']} />

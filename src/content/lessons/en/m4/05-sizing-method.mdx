@@ -1,0 +1,209 @@
+---
+title: Sizing a sensor front-end — a 9-step method and four worked examples
+module: m4
+order: 5
+duration: 60
+summary: One repeatable method to dimension any analog sensor interface, applied first to three general cases (NTC thermistor, 4–20 mA transmitter, Hall current sensor) and then, in full detail, to the MQ-3 of our breathalyzer.
+objectives:
+  - Apply a 9-step sizing method to any analog sensor
+  - Size an NTC divider for best linearity and check self-heating
+  - Size a 4–20 mA shunt with fault detection and protection
+  - Fit a ratiometric 5 V sensor into the 3.3 V ADC window
+  - Dimension the complete MQ-3 front-end and justify every value
+---
+import Callout from '@/components/Callout.astro';
+import Diagram from '@/components/Diagram.astro';
+import SizingFlow from '@/components/diagrams/SizingFlow.astro';
+import MQ3Circuit from '@/components/diagrams/MQ3Circuit.astro';
+import DividerCalc from '@/components/calc/DividerCalc.astro';
+import RCCalc from '@/components/calc/RCCalc.astro';
+import Refs from '@/components/Refs.astro';
+
+## The method, in general
+
+Sizing is not guessing resistor values until it works. It is a chain of small, written decisions — each justified by a number — that you can show in a design review or a defence.
+
+<Diagram caption="The 9-step sizing method used in every example of this lesson.">
+  <SizingFlow lang="en" />
+</Diagram>
+
+1. **Specify the measurement** — range, resolution, accuracy, response time, decision threshold if any.
+2. **Read the datasheet** — the eight figures of lesson 4.2.
+3. **Compute the sensor's output range** — at both ends of the measurement range, with the excitation you choose.
+4. **Choose the ADC window** — for the ESP32 at 11 dB: 150–2450 mV; keep margins at both ends.
+5. **Design the scaling** — gain and offset (lesson 4.3): divider, amplifier, shunt.
+6. **Check loading and impedance** — each stage ≥ 10× the previous output resistance, or account for it.
+7. **Set the filter** — $f_c$ above the signal's bandwidth and below $f_s/2$.
+8. **Protect and budget power** — fault-case voltage at the pin, power in every resistor and in the sensor.
+9. **Check resolution and plan calibration** — what one LSB means in physical units; which errors calibration will remove.
+
+The rest of the lesson runs this method four times. Read the first three quickly for the pattern, then read the MQ-3 example in detail.
+
+---
+
+## Example A (general) — NTC thermistor for a solar dryer, 20–80 °C
+
+**1 — Spec.** Measure the drying-chamber temperature from 20 to 80 °C, resolution 0.1 °C, response of a few seconds.
+
+**2 — Datasheet.** NTC 10 kΩ at 25 °C, B = 3950 K, ±1 %. Its resistance follows the *Beta model*:
+
+$$
+R(T) = R_{25}\,\exp\!\left[B\left(\frac{1}{T} - \frac{1}{T_{25}}\right)\right] \quad (T \text{ in kelvin})
+$$
+
+**3 — Output range.** R(20 °C) ≈ 12.5 kΩ, R(50 °C) ≈ 3.59 kΩ, R(80 °C) ≈ 1.27 kΩ. The resistance changes by a factor of 10: very non-linear.
+
+**5 — Scaling.** Put the NTC at the top of a divider powered from 3.3 V and a fixed resistor $R_F$ at the bottom. Choosing $R_F$ equal to the NTC resistance **at the middle of the range** (50 °C) gives the most linear and most sensitive response there: $R_F$ = 3.6 kΩ (nearest standard value). Then:
+
+- at 20 °C: $V = 3.3 \times 3.6 / (3.6 + 12.5) \approx 0.74$ V
+- at 80 °C: $V = 3.3 \times 3.6 / (3.6 + 1.27) \approx 2.44$ V
+
+**4 — Window check.** 0.74–2.44 V sits inside 150–2450 mV. No amplifier needed.
+
+**6 — Loading.** The divider's output resistance is at most 3.6 kΩ ∥ 12.5 kΩ ≈ 2.8 kΩ — low enough for the ADC with a 100 nF capacitor.
+
+**7 — Filter.** 2.8 kΩ × 100 nF → $f_c$ ≈ 570 Hz. Temperature changes in seconds, so you could use much more capacitance; 100 nF is mainly the ADC's charge reservoir, and firmware averaging does the rest.
+
+**8 — Self-heating.** The current through the NTC heats it. At 80 °C: $I = 3.3/(3.6\text{k} + 1.27\text{k}) \approx 0.68$ mA, so $P = I^2 R \approx 0.58$ mW. The error is $P/\delta$, where δ is the *dissipation constant* from the datasheet: with, say, δ = 2 mW/°C, that is about 0.3 °C. If that matters, power the divider from a GPIO only during the measurement.
+
+**9 — Resolution.** Around 50 °C the output moves by about 30 mV/°C; with 0.8 mV per LSB, the resolution is about 0.03 °C — better than required. Accuracy is set by the NTC tolerance and the B model: use the **Steinhart–Hart** equation or a two-point calibration if you need better than ±0.5 °C.
+
+```cpp
+float ntcCelsius(float mv) {             // NTC on top, RF = 3600 ohm at the bottom, 3.3 V supply
+  const float VCC = 3300.0f, RF = 3600.0f, R25 = 10000.0f, B = 3950.0f, T25 = 298.15f;
+  float rNtc = RF * (VCC - mv) / mv;      // from the divider equation
+  float invT = 1.0f / T25 + logf(rNtc / R25) / B;
+  return 1.0f / invT - 273.15f;
+}
+```
+
+---
+
+## Example B (industrial) — 4–20 mA pressure transmitter, 0–10 bar
+
+**1–2.** A two-wire transmitter maps 0 bar → 4 mA and 10 bar → 20 mA, powered by a 24 V loop. Currents below 4 mA indicate a fault (broken wire, failed sensor).
+
+**3–5. Shunt.** A resistor converts current to voltage: $V = I \times R_{sh}$. To place 20 mA just under the top of the window: $R_{sh} = 2.4\ \text{V} / 20\ \text{mA} = 120\ \Omega$. Then 4 mA → 0.48 V and 20 mA → 2.40 V: well inside 150–2450 mV, and a broken loop (0 mA) reads near 0 V — clearly distinguishable from the 0.48 V “zero bar”.
+
+**6.** The source is a current: loading is not an issue; a 0.1 % shunt sets the accuracy.
+
+**7.** RC filter: a 1 kΩ series resistor to the pin plus 100 nF → $f_c$ ≈ 1.6 kHz; slow down further if the process is slow.
+
+**8. Power and protection.** $P = I^2 R = (0.02)^2 \times 120 = 48$ mW: a 0.25 W resistor is comfortable. The 1 kΩ series resistor plus Schottky clamps to 3.3 V protect the pin from wiring faults on a 24 V loop; industrial designs add a TVS diode.
+
+**9. Resolution.** The useful span is 1.92 V for 10 bar, i.e. about 0.19 V/bar: one LSB ≈ 0.004 bar. Conversion in firmware:
+
+```cpp
+float pressureBar(float mv) {
+  float mA = mv / 120.0f;                 // shunt = 120 ohm
+  if (mA < 3.6f) return NAN;              // loop broken or sensor fault
+  return (mA - 4.0f) * 10.0f / 16.0f;     // 4..20 mA -> 0..10 bar
+}
+```
+
+---
+
+## Example C (power electronics) — Hall-effect current sensor ACS712, ±5 A
+
+**1–2.** The ACS712's output is **ratiometric**: it is centred at VCC/2 (2.5 V at 5 V supply) and moves by 185 mV/A for the 5 A version. Over ±5 A it spans about 1.58–3.43 V. (Allegro marks this part “not for new design” — the method is the same for its successors.)
+
+**4–5. Divider.** The maximum, 3.43 V, must come down to ≤ 2.45 V: ratio ≤ 0.71. With $R_1$ = 10 kΩ and $R_2$ = 22 kΩ the ratio is 0.69 → 1.08–2.36 V. Inside the window.
+
+**6.** The datasheet specifies a minimum load on the output; 32 kΩ is far above typical minimums, so loading is negligible.
+
+**9. Ratiometric trap.** If the 5 V supply moves by 2 %, the zero-current output moves too. Either measure the supply with a second ADC channel and compute the ratio, or **re-measure the zero** at start-up when no current flows. Sensitivity at the pin: 185 × 0.69 ≈ 127 mV/A, so one LSB ≈ 6 mA.
+
+---
+
+## Example D (our project) — the complete MQ-3 front-end
+
+Now the same nine steps, in full detail, for the breathalyzer.
+
+<Diagram caption="Our sensing chain: heater and sensing branches inside the module, then level shifting and anti-alias filtering before ADC1.">
+  <MQ3Circuit lang="en" />
+</Diagram>
+
+### Step 1 — Specify
+
+- Range of interest: 0–1 mg/L of breath alcohol; decision threshold **0.25 mg/L** (configurable, check your local legal limit).
+- What matters most: a **reliable decision around the threshold**, not absolute accuracy at 1 mg/L.
+- Response: the sensor needs seconds; we sample at 10 Hz and keep the peak over a 5 s blow.
+
+### Step 2 — Datasheet (lesson 4.2)
+
+Heater 5 V / ≈ 31 Ω; Rs = 2–20 kΩ at 0.4 mg/L; R0 defined at 0.4 mg/L; clean air about 60 × R0 on the sensitivity curve (at least 5 × according to the specification table); power-law response.
+
+### Step 3 — Output range, and choosing RL
+
+The module output is $V_{AO} = 5 \cdot R_L / (R_s + R_L)$. Its slope is steepest when $R_s = R_L$, so **the best sensitivity is obtained by making RL equal to Rs at the decision threshold**. Using the curve $C = 0.4091\,(R_s/R_0)^{-1.497}$ (lesson 4.6), at 0.25 mg/L we get $R_s \approx 1.39\,R_0$. With $R_L = R_s(\text{threshold})$:
+
+| Condition | Rs / R0 | $V_{AO}$ |
+| --- | --- | --- |
+| Clean air | ≈ 60 | ≈ 0.11 V |
+| **Threshold 0.25 mg/L** | ≈ 1.39 | **2.50 V (= VCC/2)** |
+| 1 mg/L | ≈ 0.55 | ≈ 3.6 V |
+| 4 mg/L (sensor maximum) | ≈ 0.22 | ≈ 4.3 V |
+
+With a bare sensor you would fit a trimmer as RL and adjust it until AO reads 2.5 V at the threshold. With a module, **measure the RL it carries**: if it is very different from 1.4 × R0, the threshold sits higher or lower on the curve — workable, but with less sensitivity.
+
+### Step 4 — ADC window
+
+150–2450 mV at 11 dB. We want the threshold near the middle (≈ 1.25 V) and the 4 mg/L maximum below 2.45 V.
+
+### Step 5 — Scaling
+
+Ratio 0.5 maps 0–5 V to 0–2.5 V: threshold at 1.25 V (centre of the window), 4 mg/L at about 2.15 V, clean air at 55 mV (below 150 mV — fine, clean air does not need accuracy, only “clearly below threshold”).
+
+### Step 6 — Loading: the step everyone skips
+
+The AO output is not ideal: its source resistance is $R_s \parallel R_L$, about $R_L/2$ at the threshold. The divider ($R_1 + R_2$) is connected in parallel with RL, so the module effectively sees $R_{L,eff} = R_L \parallel (R_1 + R_2)$.
+
+- If the module's RL is ≈ 1 kΩ, a 10 k + 10 k divider (20 kΩ) changes RL_eff by 5 % — acceptable.
+- If RL is ≈ 10–20 kΩ (best-sensitivity choice), 20 kΩ would **halve** RL_eff — the curve moves and sensitivity drops.
+
+Rule: **R1 + R2 ≥ 10 × RL**. With RL ≈ 10 kΩ choose **47 kΩ + 47 kΩ** (94 kΩ); with RL ≈ 1 kΩ, 10 k + 10 k is fine. Use the real $R_{L,eff}$ in your Rs computation, or simply calibrate R0 *with the divider connected* — a constant loading error is then absorbed by the calibration.
+
+<DividerCalc lang="en" vin={4.3} r1={47} r2={47} rs={7} />
+
+### Step 7 — Filter
+
+The divider's Thevenin resistance is 47 k ∥ 47 k = 23.5 kΩ. Sampling the filtered value at 10 Hz (we oversample in bursts and average, lesson 4.6) means fs/2 = 5 Hz for the averaged stream, but the burst itself samples much faster. A **1 µF** ceramic capacitor gives $f_c$ ≈ 6.8 Hz and τ ≈ 23.5 ms: noise and Wi-Fi interference are removed, and the 0.2 s settling time is negligible compared with the sensor's seconds-long response. 100 nF (fc ≈ 68 Hz) also works if you average more.
+
+<RCCalc lang="en" r={23.5} c={1000} fs={50} />
+
+### Step 8 — Protection and power
+
+- Worst case: AO stuck at 5 V → pin at 2.5 V. The divider *is* the protection.
+- Heater: 150–180 mA at 5 V, ≈ 0.8 W. Budget 200 mA on a regulator that also supplies the ESP32 (≈ 250 mA peaks with Wi-Fi): choose ≥ 1 A for margin.
+- Never feed the heater from the ESP32's 3.3 V regulator or from a GPIO.
+
+### Step 9 — Resolution and calibration plan
+
+Around the threshold, with RL = Rs, the output moves by about **3.3 V per mg/L** at AO, i.e. 1.67 V per mg/L after the divider. One LSB (≈ 0.8 mV) corresponds to about **0.0005 mg/L**: the electronics are far more precise than the sensor. Accuracy is therefore limited by:
+
+- part-to-part spread (Rs 2–20 kΩ) → **calibrate R0 for each sensor**;
+- temperature and humidity → calibrate in conditions close to use, or compensate with a BME280;
+- ageing and contamination → periodic recalibration in clean air;
+- the user's way of blowing → a fixed blow time and a peak detector.
+
+<Callout type="project" title="Correction to the first prototype">
+The quick prototype guide used a **10 k / 20 k** divider (5 V → 3.33 V). It protects the pin, but it pushes the top of the range outside the accurate 150–2450 mV window and can load a module with a large RL. The sized design is **R1 = R2 = 47 kΩ (or 10 k + 10 k if your RL ≈ 1 kΩ), 1 µF to GND at GPIO 34**, and `FACTOR_DIVIDER = 2.0` in the firmware.
+</Callout>
+
+## Same method, more projects
+
+| Project | Sensor | Key sizing decision |
+| --- | --- | --- |
+| Gas leak alarm | MQ-2 / MQ-5 | RL so that the alarm threshold sits at VCC/2; same loading check |
+| Soil-moisture irrigation | Capacitive probe (0–3 V) | Divider or none; heavy averaging; calibrate dry/wet |
+| Battery monitor | Battery voltage 0–14 V | Divider ratio ≈ 0.17, large resistors to save the battery, 100 nF reservoir |
+| Motor current protection | Shunt + amplifier | Gain so that the trip current sits at 70 % of the window |
+| Process control (oil & gas) | 4–20 mA transmitters | Shunt, protection, fault detection (example B) |
+
+## Check yourself
+
+- Redo example A for a −10 to +40 °C freezer probe. Which RF do you choose?
+- Your MQ-3 module's RL measures 200 kΩ. What divider do you choose, and do you need a buffer?
+- Why does calibrating R0 with the divider connected remove a constant loading error?
+
+<Refs lang="en" ids={['mq3-hanwei', 'pololu-mq3', 'wiki-steinhart', 'ti-420', 'acs712', 'idf-adc-v44', 'ti-cookbook']} />
